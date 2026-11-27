@@ -162,6 +162,18 @@ public final class ConePriority {
 		return (x - camX) * lookX + (y - camY) * lookY + (z - camZ) * lookZ < 0.0D;
 	}
 
+	public double camX() {
+		return camX;
+	}
+
+	public double camY() {
+		return camY;
+	}
+
+	public double camZ() {
+		return camZ;
+	}
+
 	public long deferredCount() {
 		return deferred;
 	}

@@ -72,4 +72,12 @@ public final class DisplayProbe {
 			return DisplayInfo.UNKNOWN;
 		}
 	}
+
+	public static boolean isMinimized(long windowHandle) {
+		try {
+			return windowHandle != 0L && (SDLVideo.SDL_GetWindowFlags(windowHandle) & SDLVideo.SDL_WINDOW_MINIMIZED) != 0L;
+		} catch (Throwable t) {
+			return false;
+		}
+	}
 }

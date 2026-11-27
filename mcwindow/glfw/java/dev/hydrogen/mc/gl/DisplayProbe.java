@@ -122,4 +122,12 @@ public final class DisplayProbe {
 	private static int overlap(int aPos, int aLen, int bPos, int bLen) {
 		return Math.max(0, Math.min(aPos + aLen, bPos + bLen) - Math.max(aPos, bPos));
 	}
+
+	public static boolean isMinimized(long windowHandle) {
+		try {
+			return windowHandle != 0L && GLFW.glfwGetWindowAttrib(windowHandle, GLFW.GLFW_ICONIFIED) == GLFW.GLFW_TRUE;
+		} catch (Throwable t) {
+			return false;
+		}
+	}
 }

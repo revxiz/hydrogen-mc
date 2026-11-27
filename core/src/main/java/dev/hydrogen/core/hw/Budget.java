@@ -39,6 +39,8 @@ public final class Budget {
 		double subPixelMin = subPixelMinDistance();
 		double particleMin = config.number("particle.minCullDistance", Math.max(12.0D, subPixelMin * 0.5D));
 		double audioDistance = config.number("audio.cullDistance", Math.max(16.0D, subPixelMin * 1.5D));
+		double occlusionMin = clamp(config.fixed("cull.occlusion.minDistance"), 2.0D, 64.0D);
+		double shadowMax = shadowMaxDistance();
 
 		Tuning t = new Tuning(
 				config.bool("enabled"),
@@ -46,9 +48,17 @@ public final class Budget {
 				subPixelThreshold(),
 				subPixelMin,
 				config.bool("cull.blockEntities.enabled"),
+				config.bool("cull.occlusion.enabled"),
+				occlusionMin * occlusionMin,
+				config.bool("cull.leaves.enabled"),
+				config.bool("cull.leaves.sameTypeOnly"),
+				config.bool("cull.shadows.enabled"),
+				shadowMax * shadowMax,
 				config.bool("particle.cullPhysics"),
 				config.bool("particle.cullBehindOnly"),
 				particleMin * particleMin,
+				config.bool("particle.cullRender"),
+				config.bool("world.animateTick.enabled"),
 				config.bool("audio.enabled"),
 				Math.max(16, (int) config.fixed("audio.poolSize")),
 				clamp(config.fixed("audio.pressureAt"), 0.05D, 1.0D),
@@ -58,11 +68,15 @@ public final class Budget {
 				conePenalty(),
 				config.bool("chunk.cone.deferBehind"),
 				coneDeferFrameMs(),
+				config.bool("math.fastBiome"),
+				config.bool("math.fastTrig"),
+				config.bool("mem.dedupStrings"),
 				config.bool("ai.throttle.enabled"),
 				Math.max(16.0D, config.fixed("ai.throttle.distance")),
 				Math.max(2, (int) config.fixed("ai.throttle.interval")),
 				config.bool("hopper.throttle.enabled"),
 				Math.max(2, (int) config.fixed("hopper.throttle.interval")),
+				config.bool("hud.f3.enabled"),
 				targetFrameMs());
 
 		tuning = t;
@@ -108,6 +122,17 @@ public final class Budget {
 		}
 
 		return panel * 4.0D;
+	}
+
+	/** Active integer divisor (1 = native refresh, 2 = half refresh, etc.). */
+	public int refreshDivisor() {
+		double panel = hw.display().targetFrameMs();
+
+		if (panel <= 0.1D) {
+			return 1;
+		}
+
+		return Math.max(1, (int) Math.round(targetFrameMs() / panel));
 	}
 
 	/**
@@ -296,6 +321,12 @@ public final class Budget {
 	public double subPixelMinDistance() {
 		double derived = Math.max(16.0D, hw.renderDistanceChunks() * 16.0D * 0.25D);
 		return clamp(config.number("cull.subpixel.minDistance", derived), 4.0D, 512.0D);
+	}
+
+	/** Entity drop-shadow cutoff distance in blocks. */
+	public double shadowMaxDistance() {
+		double derived = hw.gpu().tightVram() ? 28.0D : hw.display().highResolution() ? 48.0D : 36.0D;
+		return clamp(config.number("cull.shadows.maxDistance", derived), 12.0D, 128.0D);
 	}
 
 	// ---------------------------------------------------------------- chunks

@@ -5,6 +5,7 @@ import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.GlStateManager;
 import dev.hydrogen.core.HLog;
 import dev.hydrogen.core.Hydrogen;
+import dev.hydrogen.core.compat.Feature;
 import dev.hydrogen.mc.ClientBridge;
 import dev.hydrogen.mc.compat.IrisCompat;
 import dev.hydrogen.mc.mixin.MainTargetAccessor;
@@ -13,19 +14,8 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL30;
 
 /**
- * Decoupled dynamic resolution scaling on the OpenGL render target path.
- *
- * For the length of the world render, the scaled target is swapped in as the
- * game's main target. Vanilla rebinds "the main target" several times inside
- * that pass (after entity outlines, for item entities), and with the swap every
- * one of those lands in the scaled target instead of drawing a corner of the
- * full-size one that the upscale then overwrites. Afterwards the real target is
- * put back and the world is blitted up with linear filtering. The HUD, text and
- * menus are drawn after that, straight into the real target, so they stay at
- * native resolution.
- *
- * Fabulous graphics and Iris shader packs draw through extra full-size targets
- * of their own, so scaling steps aside while either is active.
+ * Decoupled dynamic resolution scaling on the OpenGL render target path,
+ * optionally followed by a single-pass FidelityFX CAS sharpening upscale.
  */
 public final class RenderScaler {
 	private static TextureTarget target;
@@ -47,21 +37,25 @@ public final class RenderScaler {
 		ensureRestored(mc);
 
 		if (broken || !h.enabled() || !h.compat().allowFramebufferScaling()) {
+			h.setCasActive(false);
 			return;
 		}
 
 		double scale = h.resolution().scale();
 
 		if (scale >= 0.999D) {
+			h.setCasActive(false);
 			return;
 		}
 
 		if (ClientBridge.fabulous(mc)) {
+			h.setCasActive(false);
 			HLog.once("drs-fabulous", "Hydrogen: resolution scaling pauses while Fabulous graphics is on");
 			return;
 		}
 
 		if (IrisCompat.shadersActive()) {
+			h.setCasActive(false);
 			HLog.once("drs-iris", "Hydrogen: resolution scaling pauses while an Iris shader pack is active");
 			return;
 		}
@@ -87,12 +81,11 @@ public final class RenderScaler {
 			access.hydrogen$setMainTarget(target);
 			target.setClearColor(0.0F, 0.0F, 0.0F, 1.0F);
 			target.clear(Minecraft.ON_OSX);
-			// Binds the scaled target and sets the viewport to its size.
 			target.bindWrite(true);
 			redirecting = true;
 			HLog.once("drs-active", "Hydrogen: resolution scaling engaged, world drawn at " + w + "x" + hgt);
 		} catch (Throwable t) {
-			fail(mc, t);
+			fail(mc, h, t);
 		}
 	}
 
@@ -108,24 +101,27 @@ public final class RenderScaler {
 			((MainTargetAccessor) mc).hydrogen$setMainTarget(real);
 			target.unbindWrite();
 
-			GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, target.frameBufferId);
-			GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, real.frameBufferId);
-			GlStateManager._glBlitFrameBuffer(
-					0, 0, targetWidth, targetHeight,
-					0, 0, real.width, real.height,
-					GL11.GL_COLOR_BUFFER_BIT,
-					h.config().bool("drs.linearUpscale") ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+			float sharpness = h.cas().sharpnessFor(h.resolution().scale());
+			boolean usedCas = sharpness > 0.01F
+					&& h.config().bool("drs.linearUpscale")
+					&& CasUpscaler.upscale(target, real, sharpness, h);
+			h.setCasActive(usedCas);
 
-			real.bindWrite(true);
+			if (!usedCas) {
+				GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, target.frameBufferId);
+				GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, real.frameBufferId);
+				GlStateManager._glBlitFrameBuffer(
+						0, 0, targetWidth, targetHeight,
+						0, 0, real.width, real.height,
+						GL11.GL_COLOR_BUFFER_BIT,
+						h.config().bool("drs.linearUpscale") ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+				real.bindWrite(true);
+			}
 		} catch (Throwable t) {
-			fail(mc, t);
+			fail(mc, h, t);
 		}
 	}
 
-	/**
-	 * Puts the real main target back if a world render threw before {@link #end}.
-	 * Called at the start of every frame, so a failure costs at most one frame.
-	 */
 	public static void ensureRestored(Minecraft mc) {
 		if (redirecting) {
 			redirecting = false;
@@ -142,27 +138,24 @@ public final class RenderScaler {
 			((MainTargetAccessor) mc).hydrogen$setMainTarget(real);
 			real.bindWrite(true);
 		} catch (Throwable ignored) {
-			// Nothing more to do; the next frame binds the main target anyway.
 		}
 	}
 
-	/**
-	 * Always puts the real target back, even when the failure came from the blit
-	 * in {@link #end} after the redirect flag was already cleared.
-	 */
-	private static void fail(Minecraft mc, Throwable t) {
+	private static void fail(Minecraft mc, Hydrogen h, Throwable t) {
 		broken = true;
 		redirecting = false;
+		h.setCasActive(false);
 		restoreReal(mc);
-		HLog.warnOnce("drs", "Hydrogen: resolution scaling failed, staying at native", t);
+		h.compat().tripBreaker(Feature.DRS, "RenderScaler.legacy", t);
 	}
 
 	public static void dispose() {
+		CasUpscaler.dispose();
+
 		if (target != null) {
 			try {
 				target.destroyBuffers();
 			} catch (Throwable ignored) {
-				// Context may already be gone.
 			}
 
 			target = null;

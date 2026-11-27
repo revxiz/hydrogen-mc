@@ -1,10 +1,16 @@
 package dev.hydrogen.mc;
 
+import dev.hydrogen.core.hw.GpuInfo;
+import dev.hydrogen.mc.gl.VramProbe;
+import dev.hydrogen.mc.mixin.ParticleEngineAccessor;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.particle.ParticleGroup;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 
-/** Client accessors for 26.1.x: same shapes as 1.21.11. */
+/** Client accessors for 26.1.x. */
 public final class ClientBridge {
 	private ClientBridge() {
 	}
@@ -15,6 +21,41 @@ public final class ClientBridge {
 
 	public static long windowHandle(Minecraft mc) {
 		return mc.getWindow().handle();
+	}
+
+	public static boolean isWindowFocused(Minecraft mc) {
+		return mc.isWindowActive();
+	}
+
+	public static boolean isWindowMinimized(Minecraft mc) {
+		return mc.getWindow().isIconified();
+	}
+
+	public static void sendChat(Minecraft mc, String message) {
+		if (mc != null && mc.gui != null && mc.gui.getChat() != null) {
+			mc.gui.getChat().addClientSystemMessage(Component.literal(message));
+		}
+	}
+
+	public static int activeParticleCount(ParticleEngine engine) {
+		if (!(engine instanceof ParticleEngineAccessor acc)) {
+			return 0;
+		}
+
+		int total = 0;
+
+		for (ParticleGroup<?> g : acc.hydrogen$particles().values()) {
+			total += g.size();
+		}
+
+		return total;
+	}
+
+	public static void resumeChunkMeshing(Minecraft mc) {
+		if (mc != null && mc.levelRenderer != null
+				&& mc.levelRenderer.getSectionRenderDispatcher() instanceof ChunkMeshingControl ctrl) {
+			ctrl.hydrogen$resumeMeshing();
+		}
 	}
 
 	/** Fills x, y, z, yaw, pitch of the live camera. False before the first frame. */
@@ -32,6 +73,10 @@ public final class ClientBridge {
 		out[3] = cam.yRot();
 		out[4] = cam.xRot();
 		return true;
+	}
+
+	public static GpuInfo probeGpu(VramProbe probe, boolean vulkanMod) {
+		return probe.probe(vulkanMod);
 	}
 
 	/** Improved transparency replaced Fabulous and still draws through full-size targets. */

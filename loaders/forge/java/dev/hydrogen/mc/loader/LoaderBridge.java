@@ -7,6 +7,10 @@ import net.minecraftforge.fml.loading.FMLPaths;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /** The few loader facts Hydrogen needs, answered by Forge's FML. */
 public final class LoaderBridge {
@@ -44,6 +48,45 @@ public final class LoaderBridge {
 			return byId.invoke(target, id) != null;
 		} catch (Throwable t) {
 			return false;
+		}
+	}
+
+	/** Enumerates every mod present in Forge's LoadingModList reflectively across 1.20.1..26.x. */
+	public static Map<String, String> loadedMods() {
+		try {
+			Class<?> listCls = Class.forName("net.minecraftforge.fml.loading.LoadingModList");
+			Method getMods = listCls.getMethod("getMods");
+			Object target = null;
+
+			if (!Modifier.isStatic(getMods.getModifiers())) {
+				target = listCls.getMethod("get").invoke(null);
+
+				if (target == null) {
+					return Collections.emptyMap();
+				}
+			}
+
+			Object raw = getMods.invoke(target);
+
+			if (!(raw instanceof List<?> mods)) {
+				return Collections.emptyMap();
+			}
+
+			Map<String, String> out = new LinkedHashMap<>();
+
+			for (Object info : mods) {
+				if (info == null) {
+					continue;
+				}
+
+				String id = String.valueOf(info.getClass().getMethod("getModId").invoke(info));
+				Object verObj = info.getClass().getMethod("getVersion").invoke(info);
+				out.put(id, verObj == null ? "" : String.valueOf(verObj));
+			}
+
+			return Collections.unmodifiableMap(out);
+		} catch (Throwable t) {
+			return Collections.emptyMap();
 		}
 	}
 

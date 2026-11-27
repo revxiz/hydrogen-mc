@@ -1,60 +1,158 @@
 package dev.hydrogen.mc;
 
 import dev.hydrogen.core.HLog;
+import dev.hydrogen.core.Hydrogen;
+import dev.hydrogen.core.compat.CompatEntry;
+import dev.hydrogen.core.compat.CompatRegistry;
+import dev.hydrogen.core.compat.CompatStatus;
+import dev.hydrogen.core.compat.Feature;
 import dev.hydrogen.mc.compat.ModProbe;
+import dev.hydrogen.mc.loader.LoaderBridge;
 import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.service.MixinService;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
- * Decides at class-load time which hooks are safe on this install.
+ * Proactive compatibility gate executed at class-load time before mixins apply.
  *
- * Framebuffer scaling is skipped when a Vulkan backend owns the pipeline, and
- * vanilla chunk ordering is skipped when Sodium supplies its own scheduler.
- * Hydrogen then only reads metrics around those mods, which is what keeps it
- * conflict free out of the box.
+ * Every optional optimisation mixin is mapped to a {@link Feature}. Before
+ * Mixin transforms a target class, this plugin:
+ * <ol>
+ *   <li>Evaluates all loaded mods against {@link CompatRegistry}.</li>
+ *   <li>Skips any mixin whose feature was stepped aside by an overlapping or
+ *       conflicting mod (Sodium, VulkanMod, OptiFine, EntityCulling,
+ *       MoreCulling, Dynamic FPS, FerriteCore, Lithium, Distant Horizons, etc.).</li>
+ *   <li>Checks target class bytecode availability so an unexpected mod fork or
+ *       missing class never crashes startup—only that hook steps aside cleanly.</li>
+ * </ol>
  */
 public final class HydrogenMixinPlugin implements IMixinConfigPlugin {
-	private static final Set<String> DRS_MIXINS = Set.of(
-			"GameRendererDrsMixin",
-			"MainTargetAccessor");
+	private static final Map<String, Feature> MIXIN_FEATURES = Map.ofEntries(
+			Map.entry("GameRendererDrsMixin", Feature.DRS),
+			Map.entry("MainTargetAccessor", Feature.DRS),
+			Map.entry("SkyRendererTargetMixin", Feature.DRS),
+			Map.entry("CompileTaskQueueMixin", Feature.CHUNK_ORDERING),
+			Map.entry("SectionTaskQueueMixin", Feature.CHUNK_ORDERING),
+			Map.entry("LevelRendererDeferMixin", Feature.CHUNK_DEFERRAL),
+			Map.entry("LeavesCullMixin", Feature.LEAF_CULL),
+			Map.entry("IdleFpsMixin", Feature.IDLE_THROTTLE),
+			Map.entry("ChunkMeshingPauseMixin", Feature.IDLE_MESH_PAUSE),
+			Map.entry("ParticleBudgetMixin", Feature.PARTICLE_BUDGET),
+			Map.entry("ParticleRenderMixin", Feature.PARTICLE_RENDER_CULL),
+			Map.entry("ParticleCullMixin", Feature.PARTICLE_PHYSICS),
+			Map.entry("EntityShadowCullMixin", Feature.SHADOW_CULL),
+			Map.entry("AnimateTickThrottleMixin", Feature.ANIMATE_TICK_THROTTLE),
+			Map.entry("DynamicSimDistanceMixin", Feature.DYNAMIC_SIM_DISTANCE),
+			Map.entry("BiomeFastPathMixin", Feature.BIOME_FASTPATH),
+			Map.entry("FastTrigMixin", Feature.MATH_FASTPATH),
+			Map.entry("NbtStringDedupMixin", Feature.STRING_DEDUP),
+			Map.entry("IdentifierDedupMixin", Feature.STRING_DEDUP),
+			Map.entry("HopperIdleMixin", Feature.HOPPER_THROTTLE),
+			Map.entry("MobAiThrottleMixin", Feature.AI_THROTTLE),
+			Map.entry("DebugOverlayMixin", Feature.F3_OVERLAY),
+			Map.entry("ClientCommandMixin", Feature.CLIENT_COMMANDS)
+	);
 
-	private static final Set<String> CHUNK_MIXINS = Set.of(
-			"CompileTaskQueueMixin",
-			"SectionTaskQueueMixin",
-			"LevelRendererDeferMixin");
+	private record SkippedMixin(Feature feature, String name, String reason) {
+	}
 
-	private boolean vulkan;
-	private boolean sodium;
+	private static final ConcurrentLinkedQueue<SkippedMixin> PENDING_SKIPS = new ConcurrentLinkedQueue<>();
+
+	private CompatRegistry.Plan plan = CompatRegistry.Plan.empty();
+	private boolean autoResolve = true;
+
+	/** Replays any pre-boot skipped mixins into CompatState once Hydrogen starts. */
+	public static void flushSkippedTo(Hydrogen hydrogen) {
+		SkippedMixin skipped;
+
+		while ((skipped = PENDING_SKIPS.poll()) != null) {
+			hydrogen.compat().recordMixinSkip(skipped.feature(), skipped.name(), skipped.reason());
+		}
+	}
 
 	@Override
 	public void onLoad(String mixinPackage) {
-		vulkan = ModProbe.vulkanMod();
-		sodium = ModProbe.sodium();
+		autoResolve = readAutoResolveConfig();
+		plan = CompatRegistry.evaluate(ModProbe.loadedMods());
 
-		if (vulkan) {
-			HLog.once("mixin-vulkan", "Hydrogen: VulkanMod detected, framebuffer scaling disabled");
+		if (!autoResolve) {
+			HLog.once("compat-manual", "Hydrogen compat: compat.autoResolve=false; all mixins left enabled by user config");
+			return;
 		}
 
-		if (sodium) {
-			HLog.once("mixin-sodium", "Hydrogen: Sodium detected, vanilla chunk ordering hooks disabled");
+		for (CompatEntry entry : plan.entries()) {
+			if (entry.status() != CompatStatus.COMPATIBLE) {
+				HLog.once("compat-mod-" + entry.modId(),
+						"Hydrogen compat: " + entry.displayName() + " detected -> " + entry.resolution());
+			}
 		}
 	}
 
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
 		String simple = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+		Feature feature = MIXIN_FEATURES.get(simple);
 
-		if (vulkan && DRS_MIXINS.contains(simple)) {
+		if (autoResolve && feature != null && plan.isDisabled(feature)) {
 			return false;
 		}
 
-		// Sodium replaces the vanilla section queue and rebuild path entirely, so
-		// these would either never fire or fight its own ordering.
-		return !sodium || !CHUNK_MIXINS.contains(simple);
+		// Bytecode existence guard for optional mixins: if an invasive mod or future
+		// snapshot removed/renamed the target class, skip cleanly instead of crashing.
+		if (feature != null && !targetClassExists(targetClassName)) {
+			String reason = "target class " + targetClassName + " not found";
+			Hydrogen h = Hydrogen.get();
+
+			if (h != null) {
+				h.compat().recordMixinSkip(feature, simple, reason);
+			} else {
+				PENDING_SKIPS.add(new SkippedMixin(feature, simple, reason));
+				HLog.once("compat-missing-" + simple, "Hydrogen compat: skipped " + simple + " (" + reason + ")");
+			}
+
+			return false;
+		}
+
+		return true;
+	}
+
+	private static boolean targetClassExists(String targetClassName) {
+		try {
+			ClassNode node = MixinService.getService().getBytecodeProvider().getClassNode(targetClassName, false);
+			return node != null;
+		} catch (Throwable t) {
+			return false;
+		}
+	}
+
+	private static boolean readAutoResolveConfig() {
+		try {
+			Path cfg = LoaderBridge.configDir().resolve("hydrogen.properties");
+
+			if (!Files.isRegularFile(cfg)) {
+				return true;
+			}
+
+			Properties p = new Properties();
+
+			try (var r = Files.newBufferedReader(cfg)) {
+				p.load(r);
+			}
+
+			String raw = p.getProperty("compat.autoResolve");
+			return raw == null || !"false".equalsIgnoreCase(raw.trim().split("\\s+#")[0].trim());
+		} catch (Throwable t) {
+			return true;
+		}
 	}
 
 	@Override

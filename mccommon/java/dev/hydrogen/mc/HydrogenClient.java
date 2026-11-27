@@ -2,6 +2,7 @@ package dev.hydrogen.mc;
 
 import dev.hydrogen.core.HLog;
 import dev.hydrogen.core.Hydrogen;
+import dev.hydrogen.core.compat.Feature;
 import dev.hydrogen.core.cpu.ThreadRole;
 import dev.hydrogen.core.gpu.EvictionController;
 import dev.hydrogen.core.gpu.VramSnapshot;
@@ -63,6 +64,7 @@ public final class HydrogenClient {
 
 			trackDisplay(mc, h);
 			boolean inWorld = trackWorld(mc, h);
+			updateIdle(mc, h, inWorld);
 
 			if (inWorld) {
 				feedCamera(mc, h);
@@ -79,9 +81,22 @@ public final class HydrogenClient {
 		}
 	}
 
+	private void updateIdle(Minecraft mc, Hydrogen h, boolean inWorld) {
+		boolean focused = ClientBridge.isWindowFocused(mc);
+		boolean minimized = ClientBridge.isWindowMinimized(mc);
+		boolean paused = mc.isPaused();
+		long now = System.currentTimeMillis();
+
+		boolean meshResumed = h.idle().update(focused, minimized, paused, inWorld, now);
+
+		if (meshResumed && h.compat().allowed(Feature.IDLE_MESH_PAUSE)) {
+			ClientBridge.resumeChunkMeshing(mc);
+		}
+	}
+
 	private void initGraphics(Minecraft mc, Hydrogen h) {
-		GpuInfo gpu = vramProbe.probe(h.compat().vulkanMod());
-		DisplayInfo display = probeDisplay(mc);
+		GpuInfo gpu = ClientBridge.probeGpu(vramProbe, h.compat().vulkanMod());
+		DisplayInfo display = probeDisplay(mc, h);
 
 		h.hardware().setRenderDistanceChunks(mc.options.renderDistance().get());
 		h.hardware().setFovDegrees(mc.options.fov().get());
@@ -91,10 +106,21 @@ public final class HydrogenClient {
 		graphicsReady = true;
 	}
 
-	private DisplayInfo probeDisplay(Minecraft mc) {
+	private DisplayInfo probeDisplay(Minecraft mc, Hydrogen h) {
 		double guiScale = mc.getWindow().getGuiScale();
 		int limit = mc.options.framerateLimit().get();
 		boolean vsync = mc.options.enableVsync().get();
+
+		// When Ixeris moves GLFW polling off the render thread, avoid calling GLFW
+		// window queries from the render thread after the initial probe.
+		if (h.compat().ixeris() && graphicsReady) {
+			int w = Math.max(1, mc.getWindow().getWidth());
+			int hgt = Math.max(1, mc.getWindow().getHeight());
+			return new DisplayInfo(w, hgt, lastDisplay.monitorWidth(), lastDisplay.monitorHeight(),
+					lastDisplay.refreshHz(), lastDisplay.contentScale(),
+					guiScale > 0.0D ? guiScale : 1.0D, Math.max(0, limit), vsync);
+		}
+
 		return DisplayProbe.probe(ClientBridge.windowHandle(mc), guiScale, limit, vsync);
 	}
 
@@ -114,7 +140,7 @@ public final class HydrogenClient {
 		h.hardware().setRenderDistanceChunks(mc.options.renderDistance().get());
 		h.hardware().setFovDegrees(mc.options.fov().get());
 
-		DisplayInfo d = probeDisplay(mc);
+		DisplayInfo d = probeDisplay(mc, h);
 
 		if (d.equals(lastDisplay)) {
 			return;
@@ -135,6 +161,11 @@ public final class HydrogenClient {
 		if (mc.level != lastLevel) {
 			// Deferred coordinates belong to the level they came from.
 			DeferredSections.clear();
+
+			if (lastLevel != null && mc.level != null) {
+				h.onDimensionChange();
+			}
+
 			lastLevel = mc.level;
 		}
 
@@ -161,6 +192,8 @@ public final class HydrogenClient {
 		}
 
 		h.cone().updateCamera(camera[0], camera[1], camera[2], camera[3], camera[4], motion.x, motion.z);
+		boolean camInSolid = WorldOcclusion.isCameraInSolid(mc.level, camera[0], camera[1], camera[2]);
+		h.occlusion().updateCamera(camera[0], camera[1], camera[2], ticks, camInSolid);
 	}
 
 	private void runGc(Minecraft mc, Hydrogen h) {
@@ -189,7 +222,7 @@ public final class HydrogenClient {
 
 		EvictionController.Action action = h.takeEvictionAction();
 
-		if (action != EvictionController.Action.NONE) {
+		if (action != EvictionController.Action.NONE && h.compat().allowed(Feature.VRAM_EVICTION)) {
 			TextureEvictor.run(mc, h, action, snapshot);
 		}
 

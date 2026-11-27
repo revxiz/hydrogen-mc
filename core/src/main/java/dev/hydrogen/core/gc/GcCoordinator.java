@@ -201,6 +201,29 @@ public final class GcCoordinator {
 		collectAsync();
 	}
 
+	/**
+	 * Called on world unload or dimension switch, when hundreds of megabytes of
+	 * old chunk meshes and world state just became unreachable.
+	 */
+	public void onWorldTransition() {
+		if (!installed || !config.bool("gc.enabled") || explicitGcDisabled || memory == null || collecting.get()) {
+			return;
+		}
+
+		if (heapPercent() < 45.0D) {
+			return;
+		}
+
+		long now = System.currentTimeMillis();
+
+		if (now - lastSweepMs < 10_000L) {
+			return;
+		}
+
+		lastSweepMs = now;
+		collectAsync();
+	}
+
 	/** The render thread only hands the request over; it never waits on the collector. */
 	private void collectAsync() {
 		if (!collecting.compareAndSet(false, true)) {

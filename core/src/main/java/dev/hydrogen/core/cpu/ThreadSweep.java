@@ -33,18 +33,21 @@ public final class ThreadSweep {
 			"gc thread", "g1 ", "gc ", "zworker", "zdirector", "zdriver", "zstat", "zunmapper", "zuncommitter",
 			"shenandoah", "c1 compilerthre", "c2 compilerthre", "compilerthread", "vm thread", "vm periodic",
 			"reference handl", "finalizer", "signal dispatch", "service thread", "notification th",
-			"monitor deflati", "common-cleaner", "jfr ", "attach listener", "sweeper"
+			"monitor deflati", "common-cleaner", "jfr ", "attach listener", "sweeper",
+			"spark-", "async-profiler"
 	};
 
-	/** Latency-sensitive helpers that may have inherited the render mask: audio and GPU driver threads. */
+	/** Latency-sensitive helpers that may have inherited the render mask: audio, window and GPU driver threads. */
 	private static final String[] HELPER_PREFIXES = {
-			"render thread", "alsoft", "openal", "llvmpipe", "glthread", "gdrv", "nv", "radeon", "si_shader",
-			"shader", "amdgpu", "iris", "crocus", "zink", "disk_cache", "pulse", "pipewire", "jack", "gmain"
+			"render thread", "alsoft", "openal", "llvmpipe", "glthread", "gdrv", "nv", "nvidia", "radeon",
+			"si_shader", "shader", "amdgpu", "radv", "anv", "vulkan", "vk", "sdl", "ixeris",
+			"iris", "crocus", "zink", "disk_cache", "pulse", "pipewire", "jack", "gmain"
 	};
 
 	/** Heavy workers that should never share the render cores. */
 	private static final String[] WORKER_MARKERS = {
-			"worker-", "chunk", "mesh", "c2me", "builder", "download-", "io-worker"
+			"worker-", "chunk", "mesh", "c2me", "builder", "download-", "io-worker",
+			"sodium", "dh-", "distant", "noisium", "starlight", "moonrise", "worldgen", "culling"
 	};
 
 	private final long renderTid;

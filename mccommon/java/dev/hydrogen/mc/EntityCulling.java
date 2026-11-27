@@ -6,7 +6,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 
 /**
- * Sub-pixel test for entities, shared by every version's EntityRenderer hook.
+ * Sub-pixel and conservative wall-occlusion culling for entities, shared by
+ * every version's EntityRenderer hook.
  *
  * Size comes from the culling box vanilla itself uses, not the collision box.
  * Display entities scaled up by a datapack and lightning bolts both have tiny or
@@ -31,7 +32,7 @@ public final class EntityCulling {
 
 		Tuning t = h.tuning();
 
-		if (!t.enabled() || !t.subPixel() || entity.isCurrentlyGlowing()) {
+		if (!t.enabled() || entity.isCurrentlyGlowing()) {
 			return false;
 		}
 
@@ -44,10 +45,16 @@ public final class EntityCulling {
 			return false;
 		}
 
-		double dx = (box.minX + box.maxX) * 0.5D - camX;
-		double dy = (box.minY + box.maxY) * 0.5D - camY;
-		double dz = (box.minZ + box.maxZ) * 0.5D - camZ;
+		if (t.subPixel()) {
+			double dx = (box.minX + box.maxX) * 0.5D - camX;
+			double dy = (box.minY + box.maxY) * 0.5D - camY;
+			double dz = (box.minZ + box.maxZ) * 0.5D - camZ;
 
-		return h.culler().shouldCullSq(size, dx * dx + dy * dy + dz * dz);
+			if (h.culler().shouldCullSq(size, dx * dx + dy * dy + dz * dz)) {
+				return true;
+			}
+		}
+
+		return t.occlusionCull() && WorldOcclusion.isEntityOccluded(entity, box, camX, camY, camZ);
 	}
 }

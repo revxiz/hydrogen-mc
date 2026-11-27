@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * The file is only written when it is missing or lacks keys added by a newer
  * version, and the user's own values are always carried over. Hydrogen never
- * persists a change it makes at runtime: those live in {@link #override} and are
+ * persists a change it makes at runtime: those live in {@link #overrides} and are
  * forgotten on exit, so one bad session cannot switch a feature off for good.
  */
 public final class HConfig {
@@ -82,8 +82,12 @@ public final class HConfig {
 		def("drs.vramHighPercent", AUTO, "auto = derived from total VRAM.");
 		def("drs.recoverySeconds", "3.0", "Quiet time required before giving resolution back.");
 		def("drs.linearUpscale", "true", "Smooth the upscale. False keeps a sharper, blockier look.");
-		def("drs.allowNewBlaze3d", "false",
-				"Enable viewport scaling on 1.21.9+ and 26.x, where the render backend is newer.");
+		def("drs.cas.enabled", "true",
+				"Apply AMD FidelityFX Contrast-Adaptive Sharpening (CAS) after DRS upscaling to restore crisp block edges.");
+		def("drs.cas.sharpness", AUTO,
+				"CAS sharpening intensity [0.0-1.0]. auto = adapts smoothly to the active scale factor.");
+		def("drs.allowNewBlaze3d", "true",
+				"Enable viewport scaling on 1.21.9+ and 26.x Blaze3D/RenderPearl backends (auto-disables cleanly on error).");
 
 		def("vram.enabled", "true", "Evict GPU textures before the driver runs dry.");
 		def("vram.evictAtPercent", AUTO, "auto = tighter on small cards, looser on large ones.");
@@ -96,12 +100,37 @@ public final class HConfig {
 		def("cull.subpixel.enabled", "true", "Drop draw calls smaller than a physical pixel.");
 		def("cull.subpixel.minPixels", AUTO, "auto = one physical pixel, adjusted for DPI scale.");
 		def("cull.subpixel.minDistance", AUTO, "auto = derived from render distance.");
+		def("cull.blockEntities.enabled", "true",
+				"Apply sub-pixel and wall-occlusion culling to block entity renderers too.");
+		def("cull.occlusion.enabled", "true",
+				"Skip rendering entities and block entities strictly hidden behind solid opaque walls.");
+		def("cull.occlusion.minDistance", "6.0",
+				"Never wall-occlusion cull objects nearer than this distance in blocks.");
+		def("cull.leaves.enabled", "true",
+				"Cull internal faces touching between adjacent Fancy/Cutout leaf blocks (auto-deferred to MoreCulling/CullLeaves).");
+		def("cull.leaves.sameTypeOnly", "true",
+				"Only cull faces between identical leaf block types to preserve tree transitions.");
+		def("cull.shadows.enabled", "true",
+				"Skip distant entity ground shadows to avoid costly per-frame voxel shape lookups.");
+		def("cull.shadows.maxDistance", AUTO,
+				"Maximum distance in blocks for entity drop shadows. auto = derived from display and frame pressure.");
 
 		def("chunk.cone.enabled", "true", "Prioritise meshing inside the forward sight cone.");
 		def("chunk.cone.degrees", "60", "Width of the forward cone.");
 		def("chunk.cone.behindPenalty", AUTO, "auto = derived from core count and render distance.");
 		def("chunk.cone.deferBehind", "true", "Delay work behind the player on overrun frames.");
 
+		def("idle.enabled", "true",
+				"Cap FPS and pause background chunk meshing when unfocused, minimized, or paused.");
+		def("idle.minimizedFps", "5", "FPS cap while the window is minimized.");
+		def("idle.unfocusedFps", "15", "FPS cap while the window is unfocused.");
+		def("idle.pausedFps", "30", "FPS cap while sitting on a paused singleplayer screen.");
+		def("idle.throttleOnPause", "true", "Apply idle.pausedFps on paused singleplayer screens.");
+		def("idle.pauseMeshing", "true",
+				"Pause background chunk meshing while minimized or unfocused for more than a few seconds.");
+
+		def("compat.autoResolve", "true",
+				"Automatically detect overlapping mods and disable conflicting hooks to avoid crashes.");
 		def("compat.disableDrsOnVulkan", "true",
 				"Skip framebuffer scaling when a Vulkan backend is active.");
 
@@ -113,16 +142,38 @@ public final class HConfig {
 				"Fraction of the pool in use before culling starts. Nothing is culled below this.");
 		def("audio.cullDistance", AUTO, "auto = derived from render distance.");
 
-		// Rendering: block entity and particle culling.
-		def("cull.blockEntities.enabled", "true",
-				"Apply the sub-pixel size test to block entity renderers too.");
+		// Particles & ambient effects.
 		def("particle.cullPhysics", "true",
 				"Skip the collision sweep for particles the camera cannot see. They still move and age.");
 		def("particle.cullBehindOnly", "true",
 				"Only cull particles behind the camera. False also culls distant off-screen ones.");
 		def("particle.minCullDistance", AUTO, "auto = derived from render distance.");
+		def("particle.budget.enabled", "true",
+				"Adaptively cap active particles during explosions and heavy effects, dropping far/behind ones first.");
+		def("particle.budget.max", AUTO,
+				"Maximum active particles under calm conditions. auto = derived from VRAM class.");
+		def("particle.cullRender", "true",
+				"Skip rendering particles behind the camera or hidden behind solid walls.");
+		def("world.animateTick.enabled", "true",
+				"Thin off-screen ambient block animation particle ticks during frame spikes or idle.");
 
-		// Simulation. Both change behaviour slightly, so both are opt-in.
+		// Memory & exact math fast paths (auto-deferred when FerriteCore / Lithium are present).
+		def("math.fastBiome", "true",
+				"Use bit-exact early-pruned Voronoi biome lookup (auto-deferred when Lithium is installed).");
+		def("math.fastTrig", "true",
+				"Use compact 64 KB quadrant-folded sine/cosine table for better CPU cache residency.");
+		def("mem.dedupStrings", "true",
+				"Canonicalize high-churn NBT keys and resource namespaces to reduce GC pressure.");
+
+		// Dynamic simulation distance (integrated & dedicated servers).
+		def("sim.dynamic.enabled", "true",
+				"Temporarily tighten simulation distance when server MSPT lags, keeping visual render distance untouched.");
+		def("sim.dynamic.minDistance", "5",
+				"Lowest simulation distance chunks dynamic throttling will step down to.");
+		def("sim.dynamic.targetMspt", "42.0",
+				"Server tick p95 threshold in milliseconds before tightening simulation distance.");
+
+		// Simulation opt-ins. Both change behaviour slightly, so both remain opt-in.
 		def("ai.throttle.enabled", "false",
 				"Run passive mob AI one tick in N when no player is near. Changes mob behaviour.");
 		def("ai.throttle.distance", "48", "Player distance beyond which passive AI is thinned.");
@@ -131,6 +182,10 @@ public final class HConfig {
 		def("hopper.throttle.enabled", "false",
 				"Thin the item-entity scan of empty hoppers. Pulling from containers is never delayed.");
 		def("hopper.throttle.interval", "4", "Scan one tick in this many while idle.");
+
+		// Diagnostics & UX.
+		def("hud.f3.enabled", "true",
+				"Append a compact Hydrogen status summary line to the F3 debug overlay.");
 	}
 
 	private static void def(String k, String v, String note) {
@@ -316,10 +371,14 @@ public final class HConfig {
 
 	/**
 	 * Session-only value that wins over the file and is never saved. Used when a
-	 * feature disables itself after a failure.
+	 * feature disables itself after a failure or is toggled live via /hydrogen.
 	 */
 	public void override(String key, String value) {
 		overrides.put(key, value);
+	}
+
+	public void clearOverride(String key) {
+		overrides.remove(key);
 	}
 
 	public String raw(String key) {

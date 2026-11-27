@@ -30,6 +30,7 @@ public final class HydrogenBoot {
 					Platforms.detect(), dedicated);
 
 			ModProbe.apply(h.compat());
+			HydrogenMixinPlugin.flushSkippedTo(h);
 
 			if (ModProbe.vulkanMod()) {
 				h.compat().setBackend(RenderBackend.VULKAN);

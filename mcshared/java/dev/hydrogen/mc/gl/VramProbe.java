@@ -8,20 +8,23 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GLCapabilities;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.stream.Stream;
+
 /**
- * Reads video memory from whichever driver extension is present. Nothing is
- * assumed: when no extension answers, {@code totalKb} stays 0 and every
- * VRAM-driven feature switches itself off rather than guessing a ceiling.
+ * Reads video memory from whichever driver extension or OS counter is present.
+ * Nothing is assumed: when no reliable source answers, {@code totalKb} stays 0
+ * and every VRAM-driven feature switches itself off rather than guessing.
  *
- * NVIDIA reports total and free directly. AMD's ATI_meminfo reports free only,
- * so the first reading taken before the world loads is used as the capacity
- * reference.
- *
- * Some drivers answer with numbers that mean nothing for eviction: software
- * rasterizers, and Mesa on integrated GPUs, report a few megabytes of
- * "dedicated" memory while really drawing from system RAM. Treating that as a
- * nearly full card made eviction fire on the title screen, so those readings are
- * rejected and the memory features stay off.
+ * Sources checked in order:
+ * <ol>
+ *   <li>{@code GL_NVX_gpu_memory_info} (NVIDIA OpenGL)</li>
+ *   <li>{@code GL_ATI_meminfo} (AMD OpenGL)</li>
+ *   <li>Linux DRM sysfs ({@code /sys/class/drm/card* /device/mem_info_vram_*}) —
+ *       works on AMD/Intel discrete GPUs even under Mesa or Minecraft 26.3's Vulkan backend.</li>
+ * </ol>
  */
 public final class VramProbe {
 	// GL_NVX_gpu_memory_info
@@ -38,6 +41,7 @@ public final class VramProbe {
 	private enum Source {
 		NVX,
 		ATI,
+		DRM_SYSFS,
 		NONE
 	}
 
@@ -46,14 +50,22 @@ public final class VramProbe {
 	private Source source = Source.NONE;
 	private boolean probed;
 	private long referenceTotalKb;
+	private Path drmTotalFile;
+	private Path drmUsedFile;
 	private String vendor = "unknown";
 	private String renderer = "unknown";
 	private String version = "unknown";
 
-	/** Called once the GL context is current. */
+	/** Called once the graphics context is current. */
 	public GpuInfo probe(boolean vulkanBackend) {
 		if (vulkanBackend) {
-			// A Vulkan context exposes no GL memory extensions; report honestly.
+			if (tryFindLinuxDrmVram()) {
+				probed = true;
+				VramSnapshot first = read();
+				referenceTotalKb = first.totalKb();
+				return new GpuInfo(vendor, renderer, referenceTotalKb, sourceName(), RenderBackend.VULKAN);
+			}
+
 			return new GpuInfo(vendor, renderer, 0L, "none", RenderBackend.VULKAN);
 		}
 
@@ -63,6 +75,13 @@ public final class VramProbe {
 			caps = GL.getCapabilities();
 		} catch (IllegalStateException e) {
 			// No OpenGL context on this thread: 26.3 can render through Vulkan.
+			if (tryFindLinuxDrmVram()) {
+				probed = true;
+				VramSnapshot first = read();
+				referenceTotalKb = first.totalKb();
+				return new GpuInfo(vendor, renderer, referenceTotalKb, sourceName(), RenderBackend.VULKAN);
+			}
+
 			HLog.once("vram-nogl", "Hydrogen: no OpenGL context, VRAM features stay off");
 			return GpuInfo.UNKNOWN;
 		}
@@ -76,6 +95,8 @@ public final class VramProbe {
 				source = Source.NVX;
 			} else if (caps.GL_ATI_meminfo) {
 				source = Source.ATI;
+			} else if (tryFindLinuxDrmVram()) {
+				source = Source.DRM_SYSFS;
 			} else {
 				source = Source.NONE;
 				HLog.once("vram-none",
@@ -107,16 +128,61 @@ public final class VramProbe {
 		}
 	}
 
+	private boolean tryFindLinuxDrmVram() {
+		Path drm = Path.of("/sys/class/drm");
+
+		if (!Files.isDirectory(drm)) {
+			return false;
+		}
+
+		try (Stream<Path> cards = Files.list(drm)) {
+			for (Path card : cards.toList()) {
+				String name = card.getFileName().toString();
+
+				if (!name.startsWith("card") || name.contains("-")) {
+					continue;
+				}
+
+				Path total = card.resolve("device/mem_info_vram_total");
+				Path used = card.resolve("device/mem_info_vram_used");
+
+				if (Files.isReadable(total) && Files.isReadable(used)) {
+					long totalBytes = parseLong(total);
+
+					if (totalBytes >= MIN_PLAUSIBLE_KB * 1024L) {
+						drmTotalFile = total;
+						drmUsedFile = used;
+						source = Source.DRM_SYSFS;
+						return true;
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+			// Not Linux or sysfs restricted.
+		}
+
+		return false;
+	}
+
+	private static long parseLong(Path file) {
+		try {
+			return Long.parseLong(Files.readString(file).trim());
+		} catch (Throwable t) {
+			return 0L;
+		}
+	}
+
 	private String sourceName() {
 		return switch (source) {
 			case NVX -> "NVX_gpu_memory_info";
 			case ATI -> "ATI_meminfo";
+			case DRM_SYSFS -> "linux_drm_sysfs";
 			case NONE -> "none";
 		};
 	}
 
 	private static boolean softwareRenderer(String renderer) {
-		String r = renderer.toLowerCase(java.util.Locale.ROOT);
+		String r = renderer.toLowerCase(Locale.ROOT);
 		return r.contains("llvmpipe") || r.contains("softpipe") || r.contains("swiftshader")
 				|| r.contains("software rasterizer") || r.contains("basic render") || r.contains("gdi generic");
 	}
@@ -130,7 +196,7 @@ public final class VramProbe {
 		}
 	}
 
-	/** Must be called on the render thread with the context current. */
+	/** Must be called on the render thread with the context current (for GL sources). */
 	public VramSnapshot read() {
 		if (!probed || source == Source.NONE) {
 			return VramSnapshot.UNKNOWN;
@@ -147,6 +213,18 @@ public final class VramProbe {
 				}
 
 				return new VramSnapshot(total, Math.min(free, total), evicted, "NVX");
+			}
+
+			if (source == Source.DRM_SYSFS && drmTotalFile != null && drmUsedFile != null) {
+				long totalKb = parseLong(drmTotalFile) / 1024L;
+				long usedKb = parseLong(drmUsedFile) / 1024L;
+
+				if (totalKb <= 0L) {
+					return VramSnapshot.UNKNOWN;
+				}
+
+				long freeKb = Math.max(0L, totalKb - usedKb);
+				return new VramSnapshot(totalKb, freeKb, 0L, "DRM");
 			}
 
 			// ATI_meminfo returns four values in KB; the first is total free.
