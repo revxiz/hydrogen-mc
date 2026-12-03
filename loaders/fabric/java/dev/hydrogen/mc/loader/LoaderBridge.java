@@ -18,6 +18,26 @@ public final class LoaderBridge {
 		return "Fabric";
 	}
 
+	public static String loaderVersion() {
+		try {
+			return FabricLoader.getInstance().getModContainer("fabricloader")
+					.map(c -> c.getMetadata().getVersion().getFriendlyString())
+					.orElse("unknown");
+		} catch (Throwable t) {
+			return "unknown";
+		}
+	}
+
+	public static String modVersion() {
+		try {
+			return FabricLoader.getInstance().getModContainer("hydrogen")
+					.map(c -> c.getMetadata().getVersion().getFriendlyString())
+					.orElse("1.3.0");
+		} catch (Throwable t) {
+			return "1.3.0";
+		}
+	}
+
 	public static Path configDir() {
 		return FabricLoader.getInstance().getConfigDir();
 	}

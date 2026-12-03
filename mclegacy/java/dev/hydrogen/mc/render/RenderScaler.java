@@ -41,6 +41,11 @@ public final class RenderScaler {
 			return;
 		}
 
+		if (h.compat().sodium() && !h.config().boolAuto("drs.allowWithSodium", true)) {
+			h.setCasActive(false);
+			return;
+		}
+
 		double scale = h.resolution().scale();
 
 		if (scale >= 0.999D) {
@@ -54,6 +59,11 @@ public final class RenderScaler {
 			return;
 		}
 
+		if (mc.gameRenderer.currentEffect() != null) {
+			h.setCasActive(false);
+			return;
+		}
+
 		if (IrisCompat.shadersActive()) {
 			h.setCasActive(false);
 			HLog.once("drs-iris", "Hydrogen: resolution scaling pauses while an Iris shader pack is active");
@@ -63,9 +73,20 @@ public final class RenderScaler {
 		try {
 			MainTargetAccessor access = (MainTargetAccessor) mc;
 			RenderTarget main = access.hydrogen$mainTarget();
+
+			if (main == null || main == target || main.width <= 0 || main.height <= 0) {
+				h.setCasActive(false);
+				return;
+			}
+
 			real = main;
 			int w = Math.max(1, (int) Math.round(main.width * scale));
 			int hgt = Math.max(1, (int) Math.round(main.height * scale));
+
+			if (w >= main.width && hgt >= main.height) {
+				h.setCasActive(false);
+				return;
+			}
 
 			if (target == null || targetWidth != w || targetHeight != hgt) {
 				if (target != null) {
@@ -108,6 +129,7 @@ public final class RenderScaler {
 			h.setCasActive(usedCas);
 
 			if (!usedCas) {
+				GlStateManager._disableScissorTest();
 				GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, target.frameBufferId);
 				GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, real.frameBufferId);
 				GlStateManager._glBlitFrameBuffer(
@@ -115,6 +137,8 @@ public final class RenderScaler {
 						0, 0, real.width, real.height,
 						GL11.GL_COLOR_BUFFER_BIT,
 						h.config().bool("drs.linearUpscale") ? GL11.GL_LINEAR : GL11.GL_NEAREST);
+				// Restore BOTH read and draw framebuffers to real so nothing keeps reading target.
+				GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, real.frameBufferId);
 				real.bindWrite(true);
 			}
 		} catch (Throwable t) {
@@ -136,6 +160,7 @@ public final class RenderScaler {
 
 		try {
 			((MainTargetAccessor) mc).hydrogen$setMainTarget(real);
+			GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, real.frameBufferId);
 			real.bindWrite(true);
 		} catch (Throwable ignored) {
 		}

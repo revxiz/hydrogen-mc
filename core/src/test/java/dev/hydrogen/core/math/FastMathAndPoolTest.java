@@ -77,6 +77,11 @@ class FastMathAndPoolTest {
 			assertEquals(vSin, FastTrig.sin(rad), 1.0E-5F);
 			assertEquals(vCos, FastTrig.cos(rad), 1.0E-5F);
 		}
+
+		// Large double inputs beyond Integer.MAX_VALUE / 10430.378 must wrap cleanly via long cast.
+		double huge = 1.0E8D;
+		assertEquals((float) Math.sin(huge), FastTrig.sin(huge), 1.0E-3F);
+		assertEquals((float) Math.cos(huge), FastTrig.cos(huge), 1.0E-3F);
 	}
 
 	@Test

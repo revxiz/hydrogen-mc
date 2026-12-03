@@ -35,10 +35,16 @@ public final class DeferredSections {
 
 	/** Called from the client tick once the frame budget is being met again. */
 	public static void replay(Minecraft mc, double frameMs, double budgetMs) {
+		replay(mc, frameMs, budgetMs, 1.0D);
+	}
+
+	/** Called from the client tick with an optional CPU-bound chunk replay budget multiplier (0.35..1.0). */
+	public static void replay(Minecraft mc, double frameMs, double budgetMs, double chunkBudgetScale) {
 		if (mc.level == null || mc.levelRenderer == null || frameMs > budgetMs) {
 			return;
 		}
 
+		int maxReplay = Math.max(4, (int) Math.round(REPLAY_PER_TICK * Math.max(0.25D, Math.min(1.0D, chunkBudgetScale))));
 		long[] batch;
 
 		synchronized (DeferredSections.class) {
@@ -46,7 +52,7 @@ public final class DeferredSections {
 				return;
 			}
 
-			int n = Math.min(REPLAY_PER_TICK, pending.size());
+			int n = Math.min(maxReplay, pending.size());
 			batch = new long[n];
 			var it = pending.iterator();
 

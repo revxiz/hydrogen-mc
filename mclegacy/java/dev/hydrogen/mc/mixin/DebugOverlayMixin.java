@@ -32,6 +32,10 @@ public abstract class DebugOverlayMixin {
 		if (lines != null) {
 			lines.add("");
 			lines.add(h.f3Summary());
+
+			if (t.f3Detailed()) {
+				lines.add(h.f3DetailedSummary());
+			}
 		}
 	}
 }

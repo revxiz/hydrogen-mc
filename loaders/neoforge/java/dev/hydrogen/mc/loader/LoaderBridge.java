@@ -2,10 +2,13 @@ package dev.hydrogen.mc.loader;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
+import net.neoforged.fml.loading.FMLLoader;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.loading.LoadingModList;
 import net.neoforged.fml.loading.moddiscovery.ModInfo;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -20,6 +23,14 @@ public final class LoaderBridge {
 		return "NeoForge";
 	}
 
+	public static String loaderVersion() {
+		return loadedMods().getOrDefault("neoforge", "unknown");
+	}
+
+	public static String modVersion() {
+		return loadedMods().getOrDefault("hydrogen", "1.3.0");
+	}
+
 	public static Path configDir() {
 		return FMLPaths.CONFIGDIR.get();
 	}
@@ -27,7 +38,7 @@ public final class LoaderBridge {
 	/** The loading mod list is filled before mixin configs are read. */
 	public static boolean isModLoaded(String id) {
 		try {
-			LoadingModList list = LoadingModList.get();
+			LoadingModList list = loadingModList();
 			return list != null && list.getModFileById(id) != null;
 		} catch (Throwable t) {
 			return false;
@@ -37,7 +48,7 @@ public final class LoaderBridge {
 	/** Enumerates every mod present in NeoForge's LoadingModList safely at pre-launch. */
 	public static Map<String, String> loadedMods() {
 		try {
-			LoadingModList list = LoadingModList.get();
+			LoadingModList list = loadingModList();
 
 			if (list == null) {
 				return Collections.emptyMap();
@@ -55,6 +66,22 @@ public final class LoaderBridge {
 		} catch (Throwable t) {
 			return Collections.emptyMap();
 		}
+	}
+
+	/**
+	 * NeoForge 21.1 exposes {@code static FMLLoader.getLoadingModList()}, while
+	 * NeoForge 21.11+ replaced it with {@code FMLLoader.getCurrentOrNull().getLoadingModList()}
+	 * and deprecated {@code LoadingModList.get()} for removal.
+	 */
+	private static LoadingModList loadingModList() throws ReflectiveOperationException {
+		Method m = FMLLoader.class.getMethod("getLoadingModList");
+
+		if (Modifier.isStatic(m.getModifiers())) {
+			return (LoadingModList) m.invoke(null);
+		}
+
+		Object current = FMLLoader.class.getMethod("getCurrentOrNull").invoke(null);
+		return current == null ? null : (LoadingModList) m.invoke(current);
 	}
 
 	/**

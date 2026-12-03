@@ -28,6 +28,7 @@ public final class CompatState {
 	private volatile String gpuRenderer = "unknown";
 
 	private volatile CompatRegistry.Plan plan = CompatRegistry.Plan.empty();
+	private volatile boolean ignoreConflictGuard;
 	private final Set<Feature> runtimeDisabled = Collections.synchronizedSet(EnumSet.noneOf(Feature.class));
 	private final Map<Feature, String> runtimeReasons = Collections.synchronizedMap(new EnumMap<>(Feature.class));
 	private final List<CompatEntry> runtimeEntries = new CopyOnWriteArrayList<>();
@@ -87,9 +88,59 @@ public final class CompatState {
 		this.gpuRenderer = renderer == null ? "unknown" : renderer;
 	}
 
-	/** True when neither startup mod rules nor a runtime circuit breaker has disabled this feature. */
+	public void setIgnoreConflictGuard(boolean ignore) {
+		this.ignoreConflictGuard = ignore;
+	}
+
+	public boolean ignoreConflictGuard() {
+		return ignoreConflictGuard;
+	}
+
+	/** True when Mod-Conflict Auto-Guard (startup mod rules) would disable this feature. */
+	public boolean guardedByMod(Feature feature) {
+		return plan.isDisabled(feature);
+	}
+
+	/**
+	 * True when neither active startup mod-conflict guard rules nor a runtime
+	 * safety circuit breaker has disabled this feature.
+	 */
 	public boolean allowed(Feature feature) {
-		return !plan.isDisabled(feature) && !runtimeDisabled.contains(feature);
+		if (runtimeDisabled.contains(feature)) {
+			return false;
+		}
+
+		return ignoreConflictGuard || !plan.isDisabled(feature);
+	}
+
+	/** Concise startup summary of every overlapping module turned off by Mod-Conflict Auto-Guard, or empty if none. */
+	public String startupGuardSummary() {
+		Set<Feature> guarded = plan.disabledFeatures();
+
+		if (guarded.isEmpty()) {
+			return "";
+		}
+
+		if (ignoreConflictGuard) {
+			return "Mod-Conflict Auto-Guard OVERRIDDEN (compat.ignoreConflictGuard=true): keeping "
+					+ guarded.size() + " overlapping module(s) active at user's request.";
+		}
+
+		StringBuilder sb = new StringBuilder("Mod-Conflict Auto-Guard disabled ");
+		sb.append(guarded.size()).append(" overlapping module(s): ");
+		boolean first = true;
+
+		for (Feature f : guarded) {
+			if (!first) {
+				sb.append("; ");
+			}
+
+			first = false;
+			sb.append(f.label()).append(" [").append(plan.reasonFor(f)).append(']');
+		}
+
+		sb.append(". All other Hydrogen features remain active (set compat.ignoreConflictGuard=true to override).");
+		return sb.toString();
 	}
 
 	/** Records a proactive mixin skip (for example when a bytecode target was altered by another mod). */
@@ -131,7 +182,10 @@ public final class CompatState {
 
 	public Set<Feature> disabledFeatures() {
 		EnumSet<Feature> all = EnumSet.noneOf(Feature.class);
-		all.addAll(plan.disabledFeatures());
+
+		if (!ignoreConflictGuard) {
+			all.addAll(plan.disabledFeatures());
+		}
 
 		synchronized (runtimeDisabled) {
 			all.addAll(runtimeDisabled);
@@ -142,7 +196,17 @@ public final class CompatState {
 
 	public String disableReason(Feature feature) {
 		String r = runtimeReasons.get(feature);
-		return r != null ? r : plan.reasonFor(feature);
+
+		if (r != null) {
+			return r;
+		}
+
+		return ignoreConflictGuard ? "" : plan.reasonFor(feature);
+	}
+
+	/** Reason reported by startup mod detection even when ignored, for UI tooltips. */
+	public String rawGuardReason(Feature feature) {
+		return plan.reasonFor(feature);
 	}
 
 	public int adaptedCount() {

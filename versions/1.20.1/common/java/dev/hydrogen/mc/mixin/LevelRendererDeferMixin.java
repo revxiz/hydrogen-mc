@@ -21,7 +21,13 @@ public abstract class LevelRendererDeferMixin {
 	private void hydrogen$deferBehindPlayer(int x, int y, int z, boolean important, CallbackInfo ci) {
 		Hydrogen h = Hydrogen.get();
 
-		if (h == null || !h.enabled() || important) {
+		if (h == null || !h.enabled()) {
+			return;
+		}
+
+		h.activity().recordChunkRebuild(dev.hydrogen.mc.HydrogenClient.frameClockMs);
+
+		if (important) {
 			return;
 		}
 

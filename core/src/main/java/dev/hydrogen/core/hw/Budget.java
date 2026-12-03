@@ -2,6 +2,7 @@ package dev.hydrogen.core.hw;
 
 import dev.hydrogen.core.config.HConfig;
 import dev.hydrogen.core.cpu.CpuTopology;
+import dev.hydrogen.core.hud.MiniHudModel;
 import dev.hydrogen.core.tune.Baseline;
 
 /**
@@ -77,6 +78,10 @@ public final class Budget {
 				config.bool("hopper.throttle.enabled"),
 				Math.max(2, (int) config.fixed("hopper.throttle.interval")),
 				config.bool("hud.f3.enabled"),
+				config.bool("hud.f3.detailed"),
+				config.bool("hud.overlay.enabled"),
+				MiniHudModel.Position.parse(config.raw("hud.overlay.position")),
+				config.raw("hud.overlay.keybind").toLowerCase(java.util.Locale.ROOT),
 				targetFrameMs());
 
 		tuning = t;
@@ -351,6 +356,14 @@ public final class Budget {
 	/** Frame time above which work behind the player is postponed. */
 	public double coneDeferFrameMs() {
 		return stallMs();
+	}
+
+	// ------------------------------------------------------------ diagnostics
+
+	/** Minimum single-frame duration in ms counted as a stutter/hitch. */
+	public double stutterThresholdMs() {
+		double derived = Math.max(35.0D, targetFrameMs() * 2.5D);
+		return clamp(config.number("diagnostics.stutterLog.thresholdMs", derived), 15.0D, 500.0D);
 	}
 
 	// ----------------------------------------------------------------- misc

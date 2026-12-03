@@ -68,4 +68,15 @@ public final class HardwareProfile {
 	public String describe() {
 		return "CPU " + cpu.describe() + " | GPU " + gpu.describe() + " | " + display.describe();
 	}
+
+	/**
+	 * Stable machine + display + render-distance signature used to validate
+	 * persisted calibration baselines across sessions.
+	 */
+	public String fingerprint() {
+		return cpu.logicalCount() + "t:" + cpu.describe()
+				+ "|" + gpu.renderer()
+				+ "|" + display.framebufferWidth() + "x" + display.framebufferHeight() + "@" + display.effectiveTargetHz()
+				+ "|rd=" + renderDistanceChunks;
+	}
 }

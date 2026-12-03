@@ -31,3 +31,10 @@ tasks.withType(JavaCompile).configureEach {
 test {
 	useJUnitPlatform()
 }
+
+tasks.register('stressRun', JavaExec) {
+	group = 'verification'
+	description = 'Runs the 2,000,000-frame & 12-thread Hydrogen maximum stress-test harness.'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'dev.hydrogen.core.stress.HydrogenExtremeStressRunner'
+}

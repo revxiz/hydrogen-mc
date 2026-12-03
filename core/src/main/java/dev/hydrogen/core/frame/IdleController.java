@@ -27,6 +27,8 @@ public final class IdleController {
 	private volatile Mode mode = Mode.ACTIVE;
 	private volatile int effectiveFpsLimit = -1;
 	private volatile boolean pauseMeshing;
+	private volatile boolean onBattery;
+	private volatile boolean guardDisabled;
 	private long unfocusedSinceMs;
 	private long wakeGraceUntilMs;
 	private long throttledFrames;
@@ -36,14 +38,30 @@ public final class IdleController {
 	}
 
 	/**
-	 * Updates idle state once per frame or tick.
+	 * Updates idle state once per frame or tick (desktop/AC default).
 	 *
 	 * @return true if background chunk meshing just resumed from a paused state
 	 */
 	public boolean update(boolean focused, boolean minimized, boolean paused, boolean inWorld, long nowMs) {
-		boolean prevPauseMesh = pauseMeshing;
+		return update(focused, minimized, paused, inWorld, false, true, nowMs);
+	}
 
-		if (!config.bool("idle.enabled")) {
+	/**
+	 * Updates idle power saver state with optional battery power awareness and
+	 * Mod-Conflict Auto-Guard gating.
+	 *
+	 * When {@code idle.enabled=false} or {@code guardAllowed=false}, this controller
+	 * never throttles FPS and never interferes with chunk loading/meshing.
+	 *
+	 * @return true if background chunk meshing just resumed from a paused state
+	 */
+	public boolean update(boolean focused, boolean minimized, boolean paused, boolean inWorld,
+			boolean batteryPower, boolean guardAllowed, long nowMs) {
+		boolean prevPauseMesh = pauseMeshing;
+		this.onBattery = batteryPower;
+		this.guardDisabled = !guardAllowed;
+
+		if (!guardAllowed || !config.bool("idle.enabled")) {
 			clearToActive(nowMs);
 			return prevPauseMesh && !pauseMeshing;
 		}
@@ -73,10 +91,19 @@ public final class IdleController {
 		}
 
 		mode = next;
+		boolean batterySaver = batteryPower && config.bool("idle.batterySaver");
+		int batteryActiveCap = (int) config.fixed("idle.batteryActiveFps");
+
 		effectiveFpsLimit = switch (next) {
-			case ACTIVE -> -1;
-			case PAUSED -> clampFps((int) config.fixed("idle.pausedFps"), 10, 120);
-			case UNFOCUSED -> clampFps((int) config.fixed("idle.unfocusedFps"), 5, 60);
+			case ACTIVE -> (batterySaver && batteryActiveCap > 0) ? clampFps(batteryActiveCap, 15, 240) : -1;
+			case PAUSED -> {
+				int cap = clampFps((int) config.fixed("idle.pausedFps"), 10, 120);
+				yield batterySaver ? Math.min(cap, clampFps((int) config.fixed("idle.batteryUnfocusedFps"), 5, 60)) : cap;
+			}
+			case UNFOCUSED -> {
+				int cap = clampFps((int) config.fixed("idle.unfocusedFps"), 5, 60);
+				yield batterySaver ? Math.min(cap, clampFps((int) config.fixed("idle.batteryUnfocusedFps"), 5, 60)) : cap;
+			}
 			case MINIMIZED -> clampFps((int) config.fixed("idle.minimizedFps"), 1, 30);
 		};
 
@@ -131,6 +158,19 @@ public final class IdleController {
 
 	public int activeCap() {
 		return effectiveFpsLimit;
+	}
+
+	public boolean onBattery() {
+		return onBattery;
+	}
+
+	public boolean guardDisabled() {
+		return guardDisabled;
+	}
+
+	/** True when non-essential background sweeps and calibration should pause. */
+	public boolean shouldPauseBackgroundWork() {
+		return mode == Mode.UNFOCUSED || mode == Mode.MINIMIZED;
 	}
 
 	public boolean shouldSuppressMetrics(long nowMs) {

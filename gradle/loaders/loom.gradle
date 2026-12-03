@@ -21,4 +21,28 @@ configurations.named('compileClasspath') {
 	resolutionStrategy.force "net.fabricmc:sponge-mixin:${rootProject.compile_mixin_version}"
 }
 
+// Compile-only Mod Menu API stub so Hydrogen exposes its native config screen
+// through Mod Menu without requiring Mod Menu at build time or runtime, and
+// without bundling any third-party classes into output jars.
+sourceSets {
+	modmenuStub {
+		java {
+			srcDir rootProject.file('loaders/modmenu-stub/java')
+		}
+		compileClasspath = configurations.compileClasspath
+	}
+}
+
+sourceSets.main.compileClasspath += sourceSets.modmenuStub.output
+
+tasks.named('compileJava') {
+	dependsOn tasks.named('compileModmenuStubJava')
+}
+
+if (isObfuscated) {
+	tasks.named('remapJar') {
+		classpath.from(sourceSets.modmenuStub.output)
+	}
+}
+
 ext.hydrogenJar = isObfuscated ? tasks.named('remapJar') : tasks.named('jar')

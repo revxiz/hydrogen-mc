@@ -45,14 +45,24 @@ public final class EntityCulling {
 			return false;
 		}
 
-		if (t.subPixel()) {
-			double dx = (box.minX + box.maxX) * 0.5D - camX;
-			double dy = (box.minY + box.maxY) * 0.5D - camY;
-			double dz = (box.minZ + box.maxZ) * 0.5D - camZ;
+		double dx = (box.minX + box.maxX) * 0.5D - camX;
+		double dy = (box.minY + box.maxY) * 0.5D - camY;
+		double dz = (box.minZ + box.maxZ) * 0.5D - camZ;
+		double distSq = dx * dx + dy * dy + dz * dz;
 
-			if (h.culler().shouldCullSq(size, dx * dx + dy * dy + dz * dz)) {
+		// CPU-bound split response: gently trim far entity render distance without touching options.txt.
+		double entScale = h.cpuThrottle().entityDistanceScale();
+
+		if (entScale < 0.999D && distSq > 400.0D) {
+			double maxDist = Math.max(24.0D, h.hardware().renderDistanceChunks() * 16.0D * 0.75D * entScale);
+
+			if (distSq > maxDist * maxDist) {
 				return true;
 			}
+		}
+
+		if (t.subPixel() && h.culler().shouldCullSq(size, distSq)) {
+			return true;
 		}
 
 		return t.occlusionCull() && WorldOcclusion.isEntityOccluded(entity, box, camX, camY, camZ);

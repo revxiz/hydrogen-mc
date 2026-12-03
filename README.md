@@ -12,7 +12,7 @@
 [![NeoForge](https://img.shields.io/badge/NeoForge-supported-f16436?style=flat-square)](#download)
 <br>
 [![Minecraft](https://img.shields.io/badge/Minecraft-1.20.1_to_26.3-62b47a?style=flat-square)](#download)
-[![Version](https://img.shields.io/badge/release-1.2.0-38bdf8?style=flat-square)](#download)
+[![Version](https://img.shields.io/badge/release-1.3.0-38bdf8?style=flat-square)](#download)
 [![Build](https://img.shields.io/github/actions/workflow/status/revxiz/hydrogen-mc/build.yml?branch=main&style=flat-square&label=build)](https://github.com/revxiz/hydrogen-mc/actions/workflows/build.yml)
 [![Licence](https://img.shields.io/badge/licence-MIT-blue?style=flat-square)](LICENSE)
 
@@ -38,12 +38,12 @@ Pick your loader and Minecraft version, put the jar in `mods/`, and that's it.
 
 | Minecraft | Fabric | Quilt | Forge | NeoForge |
 |---|:---:|:---:|:---:|:---:|
-| **26.3** | [jar](dist/fabric/hydrogen-fabric-26.3-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.3-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-26.3-1.2.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-26.3-1.2.0.jar) |
-| **26.2** | [jar](dist/fabric/hydrogen-fabric-26.2-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.2-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-26.2-1.2.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-26.2-1.2.0.jar) |
-| **26.1 to 26.1.2** | [jar](dist/fabric/hydrogen-fabric-26.1-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.1-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-26.1-1.2.0.jar) ¹ | [jar](dist/neoforge/hydrogen-neoforge-26.1-1.2.0.jar) ¹ |
-| **1.21.11** | [jar](dist/fabric/hydrogen-fabric-1.21.11-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.21.11-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-1.21.11-1.2.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-1.21.11-1.2.0.jar) |
-| **1.21 and 1.21.1** | [jar](dist/fabric/hydrogen-fabric-1.21.1-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.21.1-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-1.21.1-1.2.0.jar) ¹ | [jar](dist/neoforge/hydrogen-neoforge-1.21.1-1.2.0.jar) ¹ |
-| **1.20 to 1.20.4** | [jar](dist/fabric/hydrogen-fabric-1.20.1-1.2.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.20.1-1.2.0.jar) | [jar](dist/forge/hydrogen-forge-1.20.1-1.2.0.jar) ¹ | use the Forge jar ² |
+| **26.3** | [jar](dist/fabric/hydrogen-fabric-26.3-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.3-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-26.3-1.3.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-26.3-1.3.0.jar) |
+| **26.2** | [jar](dist/fabric/hydrogen-fabric-26.2-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.2-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-26.2-1.3.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-26.2-1.3.0.jar) |
+| **26.1 to 26.1.2** | [jar](dist/fabric/hydrogen-fabric-26.1-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-26.1-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-26.1-1.3.0.jar) ¹ | [jar](dist/neoforge/hydrogen-neoforge-26.1-1.3.0.jar) ¹ |
+| **1.21.11** | [jar](dist/fabric/hydrogen-fabric-1.21.11-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.21.11-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-1.21.11-1.3.0.jar) | [jar](dist/neoforge/hydrogen-neoforge-1.21.11-1.3.0.jar) |
+| **1.21 and 1.21.1** | [jar](dist/fabric/hydrogen-fabric-1.21.1-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.21.1-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-1.21.1-1.3.0.jar) ¹ | [jar](dist/neoforge/hydrogen-neoforge-1.21.1-1.3.0.jar) ¹ |
+| **1.20 to 1.20.4** | [jar](dist/fabric/hydrogen-fabric-1.20.1-1.3.0.jar) | [jar](dist/quilt/hydrogen-quilt-1.20.1-1.3.0.jar) | [jar](dist/forge/hydrogen-forge-1.20.1-1.3.0.jar) ¹ | use the Forge jar ² |
 
 ¹ Forge and NeoForge jars are built for the exact patch release shown in the file
 name (26.1.2, 1.21.1, 1.20.1), because those loaders run on Mojang's own names.
@@ -139,8 +139,17 @@ alt-tabbing never poisons calibration or DRS.
 
 ### It moves GC out of your way and trims RAM & server lag
 
-- **GC Coordination:** Pulls background GC into menus, pauses, world/dimension
-  transitions and quiet moments (never within 6 seconds of combat).
+- **Safe Collector-Aware GC Coordination:** Inspects the live garbage collector
+  and JVM flags (`ZGC`, `Shenandoah`, `G1`, `Parallel`, `Serial`). Explicit
+  collections only run when concurrent explicit GC is confirmed (ZGC, Shenandoah,
+  or G1 with `-XX:+ExplicitGCInvokesConcurrent`) and are triggered from post-GC
+  Old Gen occupancy rather than short-lived Eden churn. On stop-the-world
+  collectors without concurrent explicit GC, Hydrogen automatically runs in
+  reporting-only telemetry mode (zero forced STW freezes) and logs a clear guide.
+- **Settled Calibration & Baseline Persistence:** Waits for JIT/resource warmup
+  frametimes to stabilize before measuring your machine, runs an automatic
+  post-warmup recalibration pass, and persists the best hardware-fingerprinted
+  baseline in `config/hydrogen-baseline.properties`.
 - **Bounded NBT String Deduplication:** A fixed 4096-slot lock-free direct-mapped
   `StringPool` canonicalizes repetitive short NBT keys (up to 48 chars) with
   zero unbounded growth.
@@ -168,15 +177,22 @@ Dynamic FPS, FPS Reducer, FerriteCore, ModernFix, Lithium, Radium, Canary,
 ServerCore, DynamicView, VMP, C2ME, Ixeris, Spark, BetterF3) plus target-class
 bytecode guards and runtime circuit breakers.
 
-Use **`/hydrogen`** (or **`/hy`**) in-game:
-- `/hydrogen status` — live frame percentiles, DRS/CAS, VRAM, CPU cores, GC, culling & MSPT
+Use **`/hydrogen`** (or **`/hy`**) in-game, or open the native **Config Screen** directly from **Mod Menu**:
+- `/hydrogen config` — open the zero-dependency in-game configuration screen (also available via Mod Menu)
+- `/hydrogen status` — live FPS, 1% low, pacing score, DRS/CAS, VRAM, CPU cores, GC, culling & MSPT
+- `/hydrogen memory` — collector safety mode, post-GC Old Gen %, allocation rate (MB/s), and pause telemetry
+- `/hydrogen stutters [clear]` — recent frame hitches with automatic root-cause attribution (GC, VRAM, server tick, DRS, world burst, render)
+- `/hydrogen doctor` — automated JVM/GC/VRAM/calibration health diagnostics and tuning hints
 - `/hydrogen compat` — detected mods, compatibility status and stepped-aside hooks
-- `/hydrogen benchmark` — re-run the 5-second calibration pass
+- `/hydrogen benchmark [reset]` — re-run settled calibration (add `reset` to clear the persisted baseline)
 - `/hydrogen toggle <feature>` — live session toggle without modifying `hydrogen.properties`
 - `/hydrogen reload` — hot-reload `config/hydrogen.properties`
 
-A single summary line also appears on the right side of the **F3** overlay
-(toggle with `hud.f3.enabled=false` or `/hydrogen toggle hud`).
+A compact summary line also appears on the right side of the **F3** overlay
+(toggle with `hud.f3.enabled=false` or `/hydrogen toggle hud`; enable a second
+telemetry line with `hud.f3.detailed=true` or `/hydrogen toggle f3detail`).
+
+See [CHANGELOG.md](CHANGELOG.md) for full release notes across all versions.
 
 ## Three things it deliberately does not do
 
@@ -193,7 +209,7 @@ A single summary line also appears on the right side of the **F3** overlay
 ## Building
 
 ```bash
-./gradlew :core:test -Ploader=none          # 53 unit tests, no game needed
+./gradlew :core:test -Ploader=none          # 69 unit tests, no game needed
 ./gradlew collectJars                       # every jar into build/dist
 ./gradlew collectJars -Ploader=fabric       # one loader
 ./gradlew collectJars -Pmc=26.3             # one Minecraft branch

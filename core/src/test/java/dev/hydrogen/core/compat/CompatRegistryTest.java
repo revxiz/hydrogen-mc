@@ -79,4 +79,34 @@ class CompatRegistryTest {
 		assertEquals(1, state.allEntries().size());
 		assertEquals(CompatStatus.RUNTIME_FALLBACK, state.allEntries().get(0).status());
 	}
+
+	@Test
+	void conflictGuardDisablesOnlyOverlappingModulesAndSupportsOverride() {
+		CompatState state = new CompatState();
+		state.applyDiscovery(Map.of(
+				"polypheides", "1.4.0",
+				"gap", "0.9.1",
+				"dynamic_fps", "3.11.6"),
+				false, false, false, false);
+
+		// Only overlapping DRS/CAS and Idle modules are disabled; unrelated features stay active.
+		assertFalse(state.allowed(Feature.DRS));
+		assertFalse(state.allowed(Feature.CAS_SHARPENING));
+		assertFalse(state.allowed(Feature.IDLE_THROTTLE));
+		assertFalse(state.allowed(Feature.IDLE_MESH_PAUSE));
+		assertTrue(state.allowed(Feature.CORE_PINNING));
+		assertTrue(state.allowed(Feature.SUBPIXEL_CULL));
+		assertTrue(state.allowed(Feature.PARTICLE_BUDGET));
+		assertTrue(state.startupGuardSummary().contains("Mod-Conflict Auto-Guard disabled"));
+
+		// Explicit ignoreConflictGuard override unlocks startup-guarded features.
+		state.setIgnoreConflictGuard(true);
+		assertTrue(state.allowed(Feature.DRS));
+		assertTrue(state.allowed(Feature.IDLE_THROTTLE));
+		assertTrue(state.startupGuardSummary().contains("OVERRIDDEN"));
+
+		// Runtime crash circuit breakers STILL protect even when startup guard is ignored.
+		state.tripBreaker(Feature.CAS_SHARPENING, "test.cas", new RuntimeException("boom"));
+		assertFalse(state.allowed(Feature.CAS_SHARPENING));
+	}
 }

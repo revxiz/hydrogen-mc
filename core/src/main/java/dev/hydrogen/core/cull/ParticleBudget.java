@@ -33,7 +33,13 @@ public final class ParticleBudget {
 
 	/** Recalculated at the control rate (~20 Hz). */
 	public void update(FrameStats stats) {
+		update(stats, 1.0D);
+	}
+
+	/** Recalculated at the control rate (~20 Hz) with optional CPU-bound throttle multiplier. */
+	public void update(FrameStats stats, double cpuThrottleMultiplier) {
 		int baseMax = baseMaxParticles();
+		double cpuMul = Math.max(0.35D, Math.min(1.0D, cpuThrottleMultiplier));
 
 		if (!config.bool("particle.budget.enabled")) {
 			activeCap = 16384;
@@ -41,25 +47,28 @@ public final class ParticleBudget {
 		}
 
 		if (!stats.usable()) {
-			activeCap = baseMax;
+			activeCap = Math.max(256, (int) Math.round(baseMax * cpuMul));
 			return;
 		}
 
 		double target = budget.targetFrameMs();
 		double stall = budget.stallMs();
 		double p95 = stats.p95Ms();
+		int derived;
 
 		if (p95 <= target) {
-			activeCap = baseMax;
+			derived = baseMax;
 		} else if (p95 >= stall * 1.45D) {
-			activeCap = Math.max(384, baseMax / 4);
+			derived = Math.max(384, baseMax / 4);
 		} else if (p95 >= stall) {
-			activeCap = Math.max(512, baseMax / 2);
+			derived = Math.max(512, baseMax / 2);
 		} else {
 			// Linear ramp between target and stall.
 			double ratio = (p95 - target) / Math.max(0.5D, stall - target);
-			activeCap = Math.max(512, (int) Math.round(baseMax * (1.0D - 0.5D * ratio)));
+			derived = Math.max(512, (int) Math.round(baseMax * (1.0D - 0.5D * ratio)));
 		}
+
+		activeCap = Math.max(256, (int) Math.round(derived * cpuMul));
 	}
 
 	public int baseMaxParticles() {

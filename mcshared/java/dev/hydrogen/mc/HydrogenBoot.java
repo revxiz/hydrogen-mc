@@ -30,7 +30,14 @@ public final class HydrogenBoot {
 					Platforms.detect(), dedicated);
 
 			ModProbe.apply(h.compat());
+			h.syncConflictGuardFlag();
 			HydrogenMixinPlugin.flushSkippedTo(h);
+
+			String guardSummary = h.compat().startupGuardSummary();
+
+			if (!guardSummary.isEmpty()) {
+				HLog.once("conflict-guard-summary", "Hydrogen: " + guardSummary);
+			}
 
 			if (ModProbe.vulkanMod()) {
 				h.compat().setBackend(RenderBackend.VULKAN);

@@ -56,6 +56,7 @@ public final class CoreBinder {
 
 	private Thread sweeper;
 	private volatile boolean sweeping;
+	private volatile boolean sweepPaused;
 
 	public CoreBinder(NativePlatform platform, HConfig config, Budget budget) {
 		this.platform = platform;
@@ -279,6 +280,15 @@ public final class CoreBinder {
 		sweeper.start();
 	}
 
+	/** Pauses background affinity sweeps while the game is idle/unfocused. */
+	public void setSweepPaused(boolean paused) {
+		this.sweepPaused = paused;
+	}
+
+	public boolean sweepPaused() {
+		return sweepPaused;
+	}
+
 	private void sweepLoop() {
 		bindCurrent(ThreadRole.BACKGROUND);
 		long delay = 1_000L;
@@ -288,6 +298,11 @@ public final class CoreBinder {
 
 			if (!sweeping) {
 				break;
+			}
+
+			if (sweepPaused) {
+				delay = SWEEP_MS;
+				continue;
 			}
 
 			if (sweepNow() < 0) {

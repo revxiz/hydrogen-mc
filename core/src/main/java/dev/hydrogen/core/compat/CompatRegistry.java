@@ -45,6 +45,17 @@ public final class CompatRegistry {
 					EnumSet.noneOf(Feature.class),
 					"DRS and CAS pause automatically whenever a shader pack is active and resume when shaders are off."),
 
+			rule(Set.of("gap", "gap_shaders", "gap-shaders", "renderpearl_shaders"),
+					"Gap (RenderPearl Shaders)", CompatStatus.CONFLICT_RESOLVED,
+					EnumSet.of(Feature.DRS, Feature.CAS_SHARPENING),
+					"Disabled Hydrogen DRS and CAS so Gap's RenderPearl Vulkan shader pipeline owns render target resolution cleanly."),
+
+			rule(Set.of("polypheides", "polypheides_resolution_scaler", "polypheides-resolution-scaler",
+					"resolutioncontrol", "resolutioncontrolplus", "resolution_control", "dynres", "dynamic_resolution"),
+					"Resolution Scaler Mod", CompatStatus.CONFLICT_RESOLVED,
+					EnumSet.of(Feature.DRS, Feature.CAS_SHARPENING),
+					"Disabled Hydrogen DRS and CAS so two resolution scalers never fight over framebuffer size."),
+
 			rule(Set.of("optifine", "optifabric"),
 					"OptiFine", CompatStatus.CONFLICT_RESOLVED,
 					EnumSet.of(Feature.DRS, Feature.CAS_SHARPENING, Feature.CHUNK_ORDERING,
@@ -94,10 +105,10 @@ public final class CompatRegistry {
 					"Deferred QuadParticleGroup frustum hook to Polytone to avoid @Redirect overlap; particle budget and physics culling stay active."),
 
 			// Idle & frame limiting mods
-			rule(Set.of("dynamic_fps", "dynamicfps", "fpsreducer", "fps_reducer"),
+			rule(Set.of("dynamic_fps", "dynamicfps", "fpsreducer", "fps_reducer", "idlefps", "backgroundfps"),
 					"Dynamic FPS / FPS Reducer", CompatStatus.ADAPTED,
-					EnumSet.of(Feature.IDLE_THROTTLE),
-					"Deferred unfocused/minimized FPS caps to avoid fighting frame limiters; CPU boost still releases when idle."),
+					EnumSet.of(Feature.IDLE_THROTTLE, Feature.IDLE_MESH_PAUSE),
+					"Disabled Hydrogen idle power saver (FPS caps & idle mesh pause) to avoid fighting Dynamic FPS / FPS Reducer; CPU boost still releases when unfocused."),
 
 			// Memory deduplication mods
 			rule(Set.of("ferritecore"),

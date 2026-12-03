@@ -17,6 +17,9 @@
 	"entrypoints": {
 		"preLaunch": [
 			"dev.hydrogen.mc.loader.HydrogenFabric"
+		],
+		"modmenu": [
+			"dev.hydrogen.mc.loader.HydrogenModMenu"
 		]
 	},
 	"mixins": [

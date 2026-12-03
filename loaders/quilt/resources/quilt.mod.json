@@ -19,7 +19,8 @@
 		},
 		"intermediate_mappings": "net.fabricmc:intermediary",
 		"entrypoints": {
-			"pre_launch": "dev.hydrogen.mc.loader.HydrogenQuilt"
+			"pre_launch": "dev.hydrogen.mc.loader.HydrogenQuilt",
+			"modmenu": "dev.hydrogen.mc.loader.HydrogenModMenu"
 		},
 		"depends": [
 			{

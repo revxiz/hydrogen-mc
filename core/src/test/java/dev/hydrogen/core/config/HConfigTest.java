@@ -67,4 +67,42 @@ class HConfigTest {
 		assertEquals(0.70D, c.fixed("drs.minScale"), 1.0E-9);
 		assertEquals(0.75D, c.fixed("audio.pressureAt"), 1.0E-9);
 	}
+
+	@Test
+	void configSchemaKeysAllExistInDefaultsAndCycleCleanly() {
+		HConfig c = new HConfig(null);
+		assertFalse(ConfigSchema.all().isEmpty());
+
+		for (ConfigSchema.Option opt : ConfigSchema.all()) {
+			String def = HConfig.defaultValue(opt.key());
+			assertFalse(def.isEmpty(), "Missing default for schema key " + opt.key());
+			assertEquals(def, c.raw(opt.key()));
+
+			if (opt.kind() == ConfigSchema.Kind.BOOL || opt.kind() == ConfigSchema.Kind.TRISTATE) {
+				String next = ConfigSchema.cycle(opt, def);
+				assertFalse(next.isEmpty());
+			} else if (opt.isNumeric()) {
+				String stepped = ConfigSchema.stepNumeric(opt, def, 1, opt.min());
+				assertTrue(ConfigSchema.validate(opt, stepped) != null,
+						"Stepped value failed validation for " + opt.key() + ": " + stepped);
+			}
+		}
+	}
+
+	@Test
+	void resetKeysAndResetAllRestoreDefaults() {
+		HConfig c = new HConfig(null);
+		c.set("drs.minScale", "0.55");
+		c.set("hud.f3.detailed", "true");
+		c.override("drs.enabled", "false");
+
+		c.resetKeys(ConfigSchema.keysForCategory(ConfigSchema.Category.RENDERING));
+		assertEquals("0.70", c.raw("drs.minScale"));
+		assertFalse(c.hasOverride("drs.enabled"));
+		assertTrue(c.bool("hud.f3.detailed"));
+
+		c.resetAllToDefaults();
+		assertFalse(c.bool("hud.f3.detailed"));
+		assertEquals(HConfig.AUTO, c.raw("gc.enabled"));
+	}
 }

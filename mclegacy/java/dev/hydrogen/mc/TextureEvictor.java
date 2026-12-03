@@ -66,6 +66,12 @@ public final class TextureEvictor {
 				continue;
 			}
 
+			String path = e.getKey().getPath();
+
+			if (isProtectedPath(path)) {
+				continue;
+			}
+
 			long last = use.hydrogen$lastUse();
 
 			// 0 means it was never looked up since loading; leave those to the next pass.
@@ -79,5 +85,11 @@ public final class TextureEvictor {
 		}
 
 		return victims.size();
+	}
+
+	/** Never evict engine-cached textures (sky/environment, colormaps, fonts, effects, overlays). */
+	private static boolean isProtectedPath(String path) {
+		return path == null || path.contains("environment/") || path.contains("effect/")
+				|| path.contains("colormap/") || path.contains("font/") || path.contains("misc/");
 	}
 }

@@ -34,4 +34,9 @@ public abstract class GameRendererDrsMixin {
 			RenderScaler.end(Minecraft.getInstance(), h);
 		}
 	}
+
+	@Inject(method = "resize(II)V", at = @At("HEAD"))
+	private void hydrogen$restoreBeforeResize(int width, int height, CallbackInfo ci) {
+		RenderScaler.ensureRestored(Minecraft.getInstance());
+	}
 }

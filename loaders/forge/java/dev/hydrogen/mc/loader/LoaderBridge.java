@@ -21,6 +21,14 @@ public final class LoaderBridge {
 		return "Forge";
 	}
 
+	public static String loaderVersion() {
+		return loadedMods().getOrDefault("forge", "unknown");
+	}
+
+	public static String modVersion() {
+		return loadedMods().getOrDefault("hydrogen", "1.3.0");
+	}
+
 	public static Path configDir() {
 		return FMLPaths.CONFIGDIR.get();
 	}

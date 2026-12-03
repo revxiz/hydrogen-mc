@@ -22,6 +22,26 @@ public final class LoaderBridge {
 		return "Quilt";
 	}
 
+	public static String loaderVersion() {
+		try {
+			return QuiltLoader.getModContainer("quilt_loader")
+					.map(c -> c.metadata().version().raw())
+					.orElse("unknown");
+		} catch (Throwable t) {
+			return "unknown";
+		}
+	}
+
+	public static String modVersion() {
+		try {
+			return QuiltLoader.getModContainer("hydrogen")
+					.map(c -> c.metadata().version().raw())
+					.orElse("1.3.0");
+		} catch (Throwable t) {
+			return "1.3.0";
+		}
+	}
+
 	public static Path configDir() {
 		return QuiltLoader.getConfigDir();
 	}

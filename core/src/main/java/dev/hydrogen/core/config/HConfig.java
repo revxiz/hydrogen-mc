@@ -39,9 +39,17 @@ public final class HConfig {
 
 		def("calibration.enabled", "true",
 				"Run a silent benchmark on world join to learn this machine's baseline.");
-		def("calibration.seconds", "5.0", "Length of the sampling window.");
-		def("calibration.warmupSeconds", "2.0",
-				"Frames discarded after the world appears, while the first chunks are still meshing.");
+		def("calibration.seconds", "5.0", "Length of the sampling window once frame times settle.");
+		def("calibration.warmupSeconds", "3.0",
+				"Minimum frames discarded after the world appears, while the first chunks are still meshing.");
+		def("calibration.maxSettleSeconds", "15.0",
+				"Maximum extra seconds to wait for a low-variance settled window before sampling anyway.");
+		def("calibration.settleCv", "0.22",
+				"Maximum relative frametime variance (stddev/mean) required to consider JIT/world warm-up settled.");
+		def("calibration.recalibrateAfterSeconds", "45.0",
+				"Seconds of active play before running one silent post-warmup recalibration pass (0 disables).");
+		def("calibration.persistBaseline", "true",
+				"Save the best hardware-matched baseline in config/hydrogen-baseline.properties across sessions.");
 		def("calibration.recalibrateOnResize", "true",
 				"Re-run after a resolution or monitor change.");
 
@@ -65,9 +73,17 @@ public final class HConfig {
 		def("cpu.governor.spinHintFallback", "true",
 				"Hold a core out of deep sleep when the governor is not writable.");
 		def("cpu.governor.minDwellMs", AUTO, "auto = 24 frames at the target frame time.");
+		def("governor.bottleneck.enabled", "true",
+				"Classify frames as CPU-bound, GPU-bound, or balanced with hysteresis to split DRS vs. CPU-side responses.");
+		def("governor.cpuThrottle.enabled", "true",
+				"When CPU-bound, gently dial back safe CPU-side knobs (particles, entity distance, chunk replay budget) instead of lowering resolution.");
+		def("profile.activity.enabled", "true",
+				"Adapt governor responsiveness to live gameplay context (stationary building, exploration, combat, fast flight, chunk bursts).");
 
-		def("gc.enabled", "true", "Pull collections into moments the player will not feel.");
-		def("gc.heapTriggerPercent", AUTO, "auto = derived from measured allocation churn.");
+		def("gc.enabled", AUTO,
+				"auto = enabled only when concurrent explicit GC is confirmed (ZGC, Shenandoah, or G1 with -XX:+ExplicitGCInvokesConcurrent). Never invokes System.gc() on stop-the-world collectors.");
+		def("gc.heapTriggerPercent", AUTO,
+				"Post-GC Old Gen occupancy % trigger (never triggered by short-lived Eden churn). auto = derived from churn.");
 		def("gc.minIntervalSeconds", AUTO, "auto = derived from churn and heap size.");
 		def("gc.combatLockoutMs", "6000", "Never collect within this long after combat.");
 		def("gc.allowOnScreenOpen", "true", "Treat an open inventory as a safe window.");
@@ -88,6 +104,10 @@ public final class HConfig {
 				"CAS sharpening intensity [0.0-1.0]. auto = adapts smoothly to the active scale factor.");
 		def("drs.allowNewBlaze3d", "true",
 				"Enable viewport scaling on 1.21.9+ and 26.x Blaze3D/RenderPearl backends (auto-disables cleanly on error).");
+		def("drs.allowWithSodium", AUTO,
+				"Allow DRS alongside Sodium. auto = enabled on OpenGL 1.20-1.21.1, paused on 1.21.11+ Blaze3D/RenderPearl to avoid FBO/viewport conflicts.");
+		def("drs.spikeGuard", "true",
+				"Ignore isolated CPU/GC frame hitches when deciding DRS downshifts; require sustained GPU pressure.");
 
 		def("vram.enabled", "true", "Evict GPU textures before the driver runs dry.");
 		def("vram.evictAtPercent", AUTO, "auto = tighter on small cards, looser on large ones.");
@@ -128,9 +148,17 @@ public final class HConfig {
 		def("idle.throttleOnPause", "true", "Apply idle.pausedFps on paused singleplayer screens.");
 		def("idle.pauseMeshing", "true",
 				"Pause background chunk meshing while minimized or unfocused for more than a few seconds.");
+		def("idle.batterySaver", "true",
+				"Apply tighter idle power-saving caps automatically when running on laptop battery power.");
+		def("idle.batteryUnfocusedFps", "10",
+				"Unfocused FPS cap when on battery power (never higher than idle.unfocusedFps).");
+		def("idle.batteryActiveFps", "0",
+				"Optional active FPS ceiling while on battery power (0 = leave unlimited/user setting untouched).");
 
 		def("compat.autoResolve", "true",
 				"Automatically detect overlapping mods and disable conflicting hooks to avoid crashes.");
+		def("compat.ignoreConflictGuard", "false",
+				"Advanced override: ignore Mod-Conflict Auto-Guard and force overlapping Hydrogen modules to stay active.");
 		def("compat.disableDrsOnVulkan", "true",
 				"Skip framebuffer scaling when a Vulkan backend is active.");
 
@@ -184,8 +212,20 @@ public final class HConfig {
 		def("hopper.throttle.interval", "4", "Scan one tick in this many while idle.");
 
 		// Diagnostics & UX.
+		def("hud.overlay.enabled", "false",
+				"Show Hydrogen's lightweight live Mini-HUD (FPS, 1% low, DRS %, CPU/GPU bottleneck, and frametime sparkline). Auto-hides under F3.");
+		def("hud.overlay.position", "top_left",
+				"Corner placement for the Mini-HUD: top_left, top_right, bottom_left, or bottom_right.");
+		def("hud.overlay.keybind", "none",
+				"Optional hotkey to toggle the Mini-HUD in-game (none, f8, f9, f10, h, o, grave).");
 		def("hud.f3.enabled", "true",
 				"Append a compact Hydrogen status summary line to the F3 debug overlay.");
+		def("hud.f3.detailed", "false",
+				"Append a second F3 line with 1% low FPS, Old Gen occupancy, allocation rate, and stutter count.");
+		def("diagnostics.stutterLog.enabled", "false",
+				"Log severe frame hitches to latest.log with automatic root-cause attribution (GC, chunk burst, VRAM, server tick).");
+		def("diagnostics.stutterLog.thresholdMs", AUTO,
+				"Minimum frame hitch duration in ms to track/log. auto = max(35 ms, 2.5x target frame time).");
 	}
 
 	private static void def(String k, String v, String note) {
@@ -364,9 +404,42 @@ public final class HConfig {
 		return Double.parseDouble(DEFAULTS.get(key));
 	}
 
-	/** Persisted value, written on the next save. */
+	/** Persisted value, written on the next save. Also clears any session override for that key. */
 	public void set(String key, String value) {
 		props.setProperty(key, value);
+		overrides.remove(key);
+	}
+
+	/** Persisted value written without touching session overrides. */
+	public void setPersistedOnly(String key, String value) {
+		props.setProperty(key, value);
+	}
+
+	/** Resets the specified keys to their shipped defaults and clears their session overrides. */
+	public void resetKeys(Iterable<String> keys) {
+		for (String key : keys) {
+			String def = DEFAULTS.get(key);
+
+			if (def != null) {
+				props.setProperty(key, def);
+				overrides.remove(key);
+			}
+		}
+	}
+
+	/** Resets every config key to its shipped default and clears all session overrides. */
+	public void resetAllToDefaults() {
+		overrides.clear();
+		props.clear();
+		DEFAULTS.forEach(props::setProperty);
+	}
+
+	public static String defaultValue(String key) {
+		return DEFAULTS.getOrDefault(key, "");
+	}
+
+	public Path path() {
+		return path;
 	}
 
 	/**
@@ -381,6 +454,16 @@ public final class HConfig {
 		overrides.remove(key);
 	}
 
+	public boolean hasOverride(String key) {
+		return overrides.containsKey(key);
+	}
+
+	/** Saved file value ignoring any temporary session override. */
+	public String persisted(String key) {
+		String v = props.getProperty(key);
+		return (v != null ? v : DEFAULTS.getOrDefault(key, "")).trim();
+	}
+
 	public String raw(String key) {
 		String o = overrides.get(key);
 
@@ -390,6 +473,22 @@ public final class HConfig {
 
 		String v = props.getProperty(key);
 		return (v != null ? v : DEFAULTS.getOrDefault(key, "")).trim();
+	}
+
+	/** Ordered map of keys whose active value differs from the shipped default (for bug reports). */
+	public Map<String, String> nonDefaultEntries() {
+		Map<String, String> diffs = new LinkedHashMap<>();
+
+		for (Map.Entry<String, String> e : DEFAULTS.entrySet()) {
+			String key = e.getKey();
+			String active = raw(key);
+
+			if (!e.getValue().equalsIgnoreCase(active)) {
+				diffs.put(key, active);
+			}
+		}
+
+		return Collections.unmodifiableMap(diffs);
 	}
 
 	public static Map<String, String> defaults() {

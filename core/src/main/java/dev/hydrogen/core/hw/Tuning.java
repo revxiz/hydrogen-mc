@@ -1,5 +1,7 @@
 package dev.hydrogen.core.hw;
 
+import dev.hydrogen.core.hud.MiniHudModel;
+
 /**
  * Every value a per-object hook reads, resolved once.
  *
@@ -44,6 +46,10 @@ public record Tuning(
 		boolean hopperThrottle,
 		int hopperInterval,
 		boolean f3Overlay,
+		boolean f3Detailed,
+		boolean miniHud,
+		MiniHudModel.Position miniHudPosition,
+		String miniHudKeybind,
 		double targetFrameMs) {
 
 	/** Everything off. Used before the config has been read. */
@@ -63,5 +69,9 @@ public record Tuning(
 			false, 48.0D, 4,
 			false, 4,
 			false,
+			false,
+			false,
+			MiniHudModel.Position.TOP_LEFT,
+			"none",
 			16.67D);
 }

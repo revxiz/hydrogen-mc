@@ -12,10 +12,17 @@ import dev.hydrogen.core.cpu.ThreadRole;
 import dev.hydrogen.core.cull.OcclusionCache;
 import dev.hydrogen.core.cull.ParticleBudget;
 import dev.hydrogen.core.cull.SubPixelCuller;
+import dev.hydrogen.core.diag.BugReportBuilder;
+import dev.hydrogen.core.diag.JvmAdvisor;
+import dev.hydrogen.core.diag.StutterTracker;
+import dev.hydrogen.core.frame.ActivityProfileTracker;
+import dev.hydrogen.core.frame.BottleneckDetector;
+import dev.hydrogen.core.frame.CpuThrottleController;
 import dev.hydrogen.core.frame.FrameStats;
 import dev.hydrogen.core.frame.FrameTimeline;
 import dev.hydrogen.core.frame.IdleController;
 import dev.hydrogen.core.gc.GcCoordinator;
+import dev.hydrogen.core.gc.GcStats;
 import dev.hydrogen.core.gpu.CasPolicy;
 import dev.hydrogen.core.gpu.EvictionController;
 import dev.hydrogen.core.gpu.ResolutionController;
@@ -30,6 +37,8 @@ import dev.hydrogen.core.platform.NativePlatform;
 import dev.hydrogen.core.sim.AiThrottle;
 import dev.hydrogen.core.sim.HopperThrottle;
 import dev.hydrogen.core.sim.SimulationController;
+import dev.hydrogen.core.tune.Baseline;
+import dev.hydrogen.core.tune.BaselineStore;
 import dev.hydrogen.core.tune.Calibrator;
 
 import java.nio.file.Path;
@@ -53,7 +62,12 @@ public final class Hydrogen {
 	private final Budget budget;
 
 	private final FrameTimeline timeline = new FrameTimeline();
+	private final BottleneckDetector bottleneck;
+	private final CpuThrottleController cpuThrottle;
+	private final ActivityProfileTracker activity;
+	private final BaselineStore baselineStore;
 	private final Calibrator calibrator;
+	private final StutterTracker stutters;
 	private final CoreBinder binder;
 	private final FrequencyGovernor governor;
 	private final GcCoordinator gc;
@@ -81,6 +95,8 @@ public final class Hydrogen {
 	private long lastControlMs;
 	private volatile long lastFrameNanos;
 	private double appliedScale = 1.0D;
+	private boolean cachedOnBattery;
+	private long batteryCheckedMs;
 
 	private Hydrogen(Path configFile, NativePlatform platform, boolean dedicatedServer) {
 		this.config = new HConfig(configFile);
@@ -88,7 +104,12 @@ public final class Hydrogen {
 		this.dedicatedServer = dedicatedServer;
 		this.stateFile = configFile == null ? null : configFile.resolveSibling("hydrogen-restore.state");
 		this.budget = new Budget(config, hardware);
-		this.calibrator = new Calibrator(config, budget);
+		this.bottleneck = new BottleneckDetector(config);
+		this.cpuThrottle = new CpuThrottleController(config);
+		this.activity = new ActivityProfileTracker(config);
+		this.baselineStore = configFile == null ? null : new BaselineStore(configFile.resolveSibling("hydrogen-baseline.properties"));
+		this.calibrator = new Calibrator(config, budget, hardware, baselineStore);
+		this.stutters = new StutterTracker(config, budget);
 		this.binder = new CoreBinder(platform, config, budget);
 		this.governor = new FrequencyGovernor(platform, config, budget);
 		this.gc = new GcCoordinator(config, budget);
@@ -103,6 +124,7 @@ public final class Hydrogen {
 		this.simulation = new SimulationController(config);
 		this.aiThrottle = new AiThrottle(budget);
 		this.hopperThrottle = new HopperThrottle(budget);
+		syncConflictGuardFlag();
 	}
 
 	/**
@@ -140,7 +162,11 @@ public final class Hydrogen {
 		// A previous session killed while boosted left the power plan or governor
 		// changed. Put it back before anything else touches it.
 		if (stateFile != null) {
-			platform.recoverState(stateFile);
+			try {
+				platform.recoverState(stateFile);
+			} catch (Throwable t) {
+				HLog.warnOnce("recover-state", "Hydrogen: failed to recover previous OS state", t);
+			}
 		}
 
 		binder.buildPlan(dedicatedServer);
@@ -149,14 +175,28 @@ public final class Hydrogen {
 		HLog.LOG.info("Hydrogen on {} | {}", platform.name(), hardware.cpu().describe());
 
 		if (config.bool("cpu.priority.native")) {
-			platform.setProcessPriority(NativePlatform.PRIORITY_HIGH);
+			try {
+				platform.setProcessPriority(NativePlatform.PRIORITY_HIGH);
+			} catch (Throwable t) {
+				HLog.warnOnce("proc-priority", "Hydrogen: failed to set process priority", t);
+			}
 		}
 
-		if (config.bool("cpu.governor.enabled") && platform.disablePowerThrottling() && config.bool("log.verbose")) {
-			HLog.LOG.info("Hydrogen: opted out of OS power throttling for this process");
+		if (config.bool("cpu.governor.enabled")) {
+			try {
+				if (platform.disablePowerThrottling() && config.bool("log.verbose")) {
+					HLog.LOG.info("Hydrogen: opted out of OS power throttling for this process");
+				}
+			} catch (Throwable t) {
+				HLog.warnOnce("power-throttle", "Hydrogen: failed to disable OS power throttling", t);
+			}
 		}
 
-		gc.install();
+		try {
+			gc.install();
+		} catch (Throwable t) {
+			HLog.warnOnce("gc-install", "Hydrogen: GC monitor install failed; continuing without GC telemetry", t);
+		}
 	}
 
 	public boolean enabled() {
@@ -182,10 +222,11 @@ public final class Hydrogen {
 		compat.setGpu(gpu.vendor(), gpu.renderer());
 		culler.updateProjection(display, resolution.scale(), hardware.fovDegrees());
 		binder.buildPlan(dedicatedServer);
+		calibrator.loadPersistedIfValid();
 		budget.refresh();
 		particles.update(stats);
 		HLog.LOG.info("Hydrogen: {} | {}", gpu.describe(), display.describe());
-		HLog.LOG.info("Hydrogen: {} | gc {}", budget.describe(), gc.collector());
+		HLog.LOG.info("Hydrogen: {} | gc {} [{}]", budget.describe(), gc.collector(), gc.modeNote());
 	}
 
 	/**
@@ -203,27 +244,57 @@ public final class Hydrogen {
 		}
 	}
 
+	public void syncConflictGuardFlag() {
+		boolean ignore = config.bool("compat.ignoreConflictGuard") || !config.bool("compat.autoResolve");
+		compat.setIgnoreConflictGuard(ignore);
+	}
+
+	/** Cached battery query (10 s TTL) so power state never blocks the render thread. */
+	public boolean onBattery(long nowMs) {
+		if (batteryCheckedMs == 0L || nowMs - batteryCheckedMs >= 10_000L) {
+			batteryCheckedMs = nowMs;
+
+			try {
+				cachedOnBattery = platform.onBattery();
+			} catch (Throwable ignored) {
+				cachedOnBattery = false;
+			}
+		}
+
+		return cachedOnBattery;
+	}
+
 	public void onWorldJoin() {
+		long now = System.currentTimeMillis();
 		resolution.reset();
 		timeline.reset();
+		bottleneck.reset();
+		cpuThrottle.reset();
+		activity.onWorldJoin(now);
 		eviction.clearCap();
 		occlusion.clear();
 		simulation.reset();
-		calibrator.request(System.currentTimeMillis());
+		stutters.onWorldJoin(now);
+		calibrator.request(now);
 	}
 
 	public void onDimensionChange() {
 		occlusion.clear();
+		activity.onWorldJoin(System.currentTimeMillis());
 		gc.onWorldTransition();
 	}
 
 	public void onWorldLeave() {
 		calibrator.abort();
 		resolution.reset();
+		bottleneck.reset();
+		cpuThrottle.reset();
+		activity.reset();
 		eviction.clearCap();
 		occlusion.clear();
 		simulation.reset();
 		governor.release(System.currentTimeMillis());
+		binder.setSweepPaused(false);
 		gc.onWorldTransition();
 	}
 
@@ -235,10 +306,21 @@ public final class Hydrogen {
 	 * @param screenOpen a screen covers the world, so calibration should not sample
 	 */
 	public void onFrameEnd(long frameNanos, boolean inWorld, boolean screenOpen) {
+		onFrameEnd(frameNanos, frameNanos, -1L, inWorld, screenOpen);
+	}
+
+	/**
+	 * Extended per-frame timing hook carrying separated CPU work time and optional
+	 * non-blocking GPU timer query time. Hot path allocates nothing.
+	 */
+	public void onFrameEnd(long frameNanos, long cpuWorkNanos, long gpuWorkNanos, boolean inWorld, boolean screenOpen) {
 		long now = System.currentTimeMillis();
 
-		// When idle/unfocused throttling is capping FPS, do not feed slowed frames
-		// into the frame timeline or calibrator, and release any CPU boost at once.
+		// When idle/unfocused throttling is capping FPS, pause background sweeps and
+		// calibration, release CPU boost at once, and never feed slowed frames into metrics.
+		boolean idlePauseBg = idle.shouldPauseBackgroundWork();
+		binder.setSweepPaused(idlePauseBg);
+
 		if (idle.shouldSuppressMetrics(now)) {
 			governor.release(now);
 			return;
@@ -246,6 +328,14 @@ public final class Hydrogen {
 
 		lastFrameNanos = frameNanos;
 		timeline.push(frameNanos);
+		bottleneck.recordFrame(frameNanos, cpuWorkNanos, gpuWorkNanos);
+
+		if (inWorld && !screenOpen) {
+			boolean vramHigh = vram.known() && vram.usedPercent() >= budget.drsVramHighPercent();
+			stutters.observe(frameNanos / 1_000_000.0D, now,
+					gc.lastPauseAtMs(), gc.lastPauseDurationMs(), gc.lastPauseName(),
+					vramHigh, simulation.stats().p95Ms());
+		}
 
 		if (calibrator.active()) {
 			// Hold every adaptive feature still so the baseline is honest.
@@ -257,25 +347,48 @@ public final class Hydrogen {
 			return;
 		}
 
+		if (calibrator.checkAutoRecalibrate(now, screenOpen)) {
+			resolution.reset();
+			cpuThrottle.reset();
+			appliedScale = resolution.scale();
+			return;
+		}
+
 		// Controllers run at roughly 20 Hz; per-frame cost stays a ring buffer write.
 		if (now - lastControlMs < 50L) {
 			return;
 		}
 
 		lastControlMs = now;
+		syncConflictGuardFlag();
 		budget.refresh();
 		stats = timeline.snapshot(budget.stallMs());
 
+		boolean gcJustPaused = gc.lastPauseAtMs() > 0L && now - gc.lastPauseAtMs() <= 400L;
+		BottleneckDetector.Kind bound = bottleneck.update(stats, budget.targetFrameMs(), now);
+		ActivityProfileTracker.Profile profile = compat.allowed(Feature.ACTIVITY_PROFILE)
+				? activity.profile()
+				: ActivityProfileTracker.Profile.EXPLORING;
+
 		governor.update(stats, now);
-		resolution.update(stats, vram, now);
-		particles.update(stats);
+
+		if (compat.allowed(Feature.CPU_THROTTLE)) {
+			cpuThrottle.update(bound, stats, budget.targetFrameMs(), profile.cpuThrottleAggressiveness(), now);
+		} else {
+			cpuThrottle.reset();
+		}
+
+		resolution.update(stats, vram, now, gcJustPaused, bound, profile);
+		particles.update(stats, cpuThrottle.particleScale());
 
 		if (Math.abs(resolution.scale() - appliedScale) > 1.0E-4D) {
 			appliedScale = resolution.scale();
+			stutters.onDrsTransition(now);
 			culler.updateProjection(hardware.display(), appliedScale, hardware.fovDegrees());
 
 			if (config.bool("log.verbose")) {
-				HLog.LOG.info("Hydrogen: world scale {}% ({})", Math.round(appliedScale * 100.0D), resolution.reason());
+				HLog.LOG.info("Hydrogen: world scale {}% ({}, bottleneck={}, profile={})",
+						Math.round(appliedScale * 100.0D), resolution.reason(), bound.tag(), profile.label());
 			}
 		}
 
@@ -358,7 +471,9 @@ public final class Hydrogen {
 		}
 
 		if (calibrator.active()) {
-			sb.append(String.format(Locale.ROOT, "calibrating %d%%", Math.round(calibrator.progress() * 100.0D)));
+			String stage = calibrator.phase() == Calibrator.Phase.SETTLING ? "settling"
+					: calibrator.isRecalibrating() ? "recalibrating" : "calibrating";
+			sb.append(String.format(Locale.ROOT, "%s %d%%", stage, Math.round(calibrator.progress() * 100.0D)));
 			return sb.toString();
 		}
 
@@ -368,6 +483,7 @@ public final class Hydrogen {
 			sb.append("+CAS");
 		}
 
+		sb.append(" [").append(bottleneck.tag()).append('/').append(activity.profile().label()).append(']');
 		sb.append(" | ").append(targetText);
 
 		if (stats.usable()) {
@@ -395,15 +511,33 @@ public final class Hydrogen {
 		return sb.toString();
 	}
 
+	/** Optional second F3 line when {@code hud.f3.detailed=true}. */
+	public String f3DetailedSummary() {
+		GcStats gs = gc.stats();
+		return String.format(Locale.ROOT,
+				"Hy+: 1%%Low:%.0f FPS (pace %d%%) | OldGen:%d%% (%d/%dMB) %.0fMB/s | Hitches:%d",
+				stats.onePercentLowFps(), stats.pacingScore(),
+				Math.round(gs.oldGenPercent()), gs.oldGenUsedMb(), gs.oldGenMaxMb(),
+				gs.allocationRateMbPerSec(), stutters.totalHitches());
+	}
+
 	/** Multi-line report printed by {@code /hydrogen status}. */
 	public List<String> statusLines() {
+		GcStats gs = gc.stats();
+		Baseline b = budget.baseline();
 		List<String> lines = new ArrayList<>();
-		lines.add("=== Hydrogen Status (" + (enabled() ? "ACTIVE" : "DISABLED") + ") ===");
+		lines.add("=== Hydrogen 1.3 Status (" + (enabled() ? "ACTIVE" : "DISABLED") + ") ===");
 		lines.add("Hardware: " + hardware.describe());
 		lines.add(String.format(Locale.ROOT,
-				"Target: %.2fms (%dHz/%d) | Frame p50=%.2fms p95=%.2fms p99=%.2fms (%.0f FPS)",
+				"Target: %.2fms (%dHz/%d) | Frame p50=%.2f p95=%.2f p99=%.2fms | %.0f FPS (1%% low %.0f, pace %d%%)",
 				budget.targetFrameMs(), hardware.display().effectiveTargetHz(), budget.refreshDivisor(),
-				stats.p50Ms(), stats.p95Ms(), stats.p99Ms(), timeline.fps()));
+				stats.p50Ms(), stats.p95Ms(), stats.p99Ms(), timeline.fps(), stats.onePercentLowFps(), stats.pacingScore()));
+		lines.add(String.format(Locale.ROOT,
+				"Baseline: %s | Phase: %s%s",
+				b.valid() ? String.format(Locale.ROOT, "p50=%.2fms p95=%.2fms (%s)",
+						b.p50Ms(), b.p95Ms(), calibrator.loadedFromDisk() ? "persisted" : "live") : "pending",
+				calibrator.phase().name().toLowerCase(Locale.ROOT),
+				calibrator.recalibrationDone() ? " (post-warmup verified)" : ""));
 		lines.add(String.format(Locale.ROOT,
 				"DRS: %d%% (%s) | CAS: %s | VRAM: %s | RD Cap: %s",
 				Math.round(resolution.scale() * 100.0D), resolution.reason(),
@@ -411,9 +545,23 @@ public final class Hydrogen {
 				vram.known() ? String.format(Locale.ROOT, "%.0f%% (%d/%d MB)", vram.usedPercent(), vram.usedKb() / 1024L, vram.totalKb() / 1024L) : "n/a",
 				eviction.renderDistanceCap() > 0 ? eviction.renderDistanceCap() + " chunks" : "none"));
 		lines.add(String.format(Locale.ROOT,
-				"CPU: %s | Governor: %s (%s) | GC: %s (heap %.0f%%, %d sweeps)",
+				"Bottleneck: %s (cpu %.1fms, %s %.1fms) | Profile: %s | CPU Throttle: L%d (ent %.0f%%, part %.0f%%, chunk %.0f%%)",
+				bottleneck.tag(), bottleneck.cpuMs(),
+				bottleneck.gpuTimerActive() ? "gpu" : "wait", bottleneck.gpuMs(),
+				activity.profile().label(),
+				cpuThrottle.level(),
+				cpuThrottle.entityDistanceScale() * 100.0D,
+				cpuThrottle.particleScale() * 100.0D,
+				cpuThrottle.chunkBudgetScale() * 100.0D));
+		lines.add(String.format(Locale.ROOT,
+				"CPU: %s | Governor: %s (%s) | GC: %s [%s]",
 				binder.note(), governor.mode(), governor.boosted() ? "boosted" : "calm",
-				gc.collector(), gc.heapPercent(), gc.stats().scheduledSweeps()));
+				gc.collector(), gs.modeNote()));
+		lines.add(String.format(Locale.ROOT,
+				"Memory: OldGen %.0f%% (%d/%d MB) | Heap %.0f%% | Alloc %.0f MB/s | Pauses %d (worst %.0fms) | Hitches %d",
+				gs.oldGenPercent(), gs.oldGenUsedMb(), gs.oldGenMaxMb(),
+				gs.heapPercent(), gs.allocationRateMbPerSec(),
+				gs.observedPauses(), gs.worstPauseMs(), stutters.totalHitches()));
 		lines.add(String.format(Locale.ROOT,
 				"Culling: SubPx=%d | WallOcc=%d (hits %d) | Shadows=%d | Particles=%d/%d (dropped %d, rCull %d)",
 				culler.culled(), occlusion.culled(), occlusion.cacheHits(), shadowsCulled,
@@ -426,6 +574,133 @@ public final class Hydrogen {
 				idle.mode().name().toLowerCase(Locale.ROOT),
 				compat.adaptedCount()));
 		return lines;
+	}
+
+	/** Detailed memory & GC report printed by {@code /hydrogen memory}. */
+	public List<String> memoryLines() {
+		GcStats gs = gc.stats();
+		List<String> lines = new ArrayList<>();
+		lines.add("=== Hydrogen Memory & GC Telemetry ===");
+		lines.add("Collector: " + gc.collector() + " | Mode: " + gs.modeNote());
+		lines.add(String.format(Locale.ROOT,
+				"Post-GC Old Gen: %.1f%% (%d / %d MB) | Trigger threshold: %.0f%%",
+				gs.oldGenPercent(), gs.oldGenUsedMb(), gs.oldGenMaxMb(), budget.gcHeapTriggerPercent()));
+		lines.add(String.format(Locale.ROOT,
+				"Live Total Heap: %.1f%% | Estimated Alloc Rate: %.0f MB/s",
+				gs.heapPercent(), gs.allocationRateMbPerSec()));
+		lines.add(String.format(Locale.ROOT,
+				"Observed Pauses: %d (mean %.1fms, worst %.1fms, during combat %d)",
+				gs.observedPauses(), gs.meanPauseMs(), gs.worstPauseMs(), gs.pausesDuringAction()));
+		lines.add(String.format(Locale.ROOT,
+				"Hydrogen Sweeps: %d (last pause %.1fms, reclaimed %d MB)",
+				gs.scheduledSweeps(), gs.lastTriggeredPauseMs(), gs.reclaimedMb()));
+
+		if (!gc.environment().explicitGcSafe()) {
+			String reason = gc.environment().reportingOnlyReason();
+
+			if (!reason.isEmpty()) {
+				lines.add("Note: " + reason);
+			}
+		}
+
+		return lines;
+	}
+
+	/** Recent frame hitches and root-cause attribution for {@code /hydrogen stutters}. */
+	public List<String> stutterLines() {
+		List<String> lines = new ArrayList<>();
+		long total = stutters.totalHitches();
+		lines.add(String.format(Locale.ROOT,
+				"=== Hydrogen Stutter Profiler (threshold >= %.1fms | total %d | worst %.1fms) ===",
+				budget.stutterThresholdMs(), total, stutters.worstHitchMs()));
+
+		if (total == 0L) {
+			lines.add("No frame hitches recorded above threshold in this session.");
+			return lines;
+		}
+
+		StringBuilder summary = new StringBuilder("Causes: ");
+		boolean first = true;
+
+		for (var entry : stutters.breakdown().entrySet()) {
+			if (!first) {
+				summary.append(", ");
+			}
+
+			first = false;
+			summary.append(entry.getKey().label()).append('=').append(entry.getValue());
+		}
+
+		lines.add(summary.toString());
+		long now = System.currentTimeMillis();
+
+		for (StutterTracker.Event e : stutters.recent(8)) {
+			lines.add(e.format(now));
+		}
+
+		return lines;
+	}
+
+	/** Captures live JVM diagnostics and tailored Java 25-aware flags for {@code /hydrogen doctor}. */
+	public JvmAdvisor.Advice doctorAdvice() {
+		JvmAdvisor.JvmSnapshot snap = JvmAdvisor.captureLive(gc.environment(), hardware.cpu());
+		return JvmAdvisor.analyze(snap);
+	}
+
+	/** Actionable self-diagnostics printed by {@code /hydrogen doctor}. */
+	public List<String> doctorLines() {
+		return doctorLines(doctorAdvice());
+	}
+
+	public List<String> doctorLines(JvmAdvisor.Advice advice) {
+		List<String> lines = new ArrayList<>();
+		lines.add("=== Hydrogen Doctor ===");
+		lines.add(advice.summaryLine());
+		lines.addAll(advice.diagnostics());
+
+		GcStats gs = gc.stats();
+		int issues = advice.issueCount();
+
+		if (gs.worstPauseMs() >= 100.0D) {
+			issues++;
+			lines.add(String.format(Locale.ROOT,
+					"[WARN] Observed a %.0fms GC pause (Old Gen currently %.0f%%). Check heap flags and mods.",
+					gs.worstPauseMs(), gs.oldGenPercent()));
+		}
+
+		if (compat.sodium() && !compat.backend().isGl()) {
+			lines.add("[INFO] Non-GL backend (" + compat.backend().name() + ") active; framebuffer DRS paused.");
+		}
+
+		if (compat.ignoreConflictGuard()) {
+			lines.add("[WARN] compat.ignoreConflictGuard=true is active; overlapping mod guards are bypassed.");
+		}
+
+		if (calibrator.active()) {
+			lines.add("[INFO] Calibration in progress (" + calibrator.phase().name().toLowerCase(Locale.ROOT)
+					+ "). Run /hydrogen benchmark reset if you changed graphics settings.");
+		}
+
+		StutterTracker.Cause top = stutters.topCause();
+
+		if (top != null && stutters.totalHitches() >= 3L) {
+			issues++;
+			lines.add("[INFO] Most common hitch cause: " + top.label() + " (" + stutters.totalHitches()
+					+ " hitches, worst " + String.format(Locale.ROOT, "%.1fms", stutters.worstHitchMs()) + ").");
+		}
+
+		if (issues == 0) {
+			lines.add("[OK] No configuration hazards or recurring stutter sources detected.");
+		}
+
+		lines.add("Recommended JVM flags: " + advice.recommendedFlags());
+		return lines;
+	}
+
+	/** Builds an anonymized Markdown bug report ready for clipboard/file export. */
+	public String buildBugReport(BugReportBuilder.Context ctx) {
+		JvmAdvisor.JvmSnapshot snap = JvmAdvisor.captureLive(gc.environment(), hardware.cpu());
+		return BugReportBuilder.build(this, ctx, snap);
 	}
 
 	/** Multi-line report printed by {@code /hydrogen compat}. */
@@ -500,12 +775,32 @@ public final class Hydrogen {
 		return calibrator;
 	}
 
+	public BaselineStore baselineStore() {
+		return baselineStore;
+	}
+
+	public StutterTracker stutters() {
+		return stutters;
+	}
+
 	public CompatState compat() {
 		return compat;
 	}
 
 	public FrameTimeline timeline() {
 		return timeline;
+	}
+
+	public BottleneckDetector bottleneck() {
+		return bottleneck;
+	}
+
+	public CpuThrottleController cpuThrottle() {
+		return cpuThrottle;
+	}
+
+	public ActivityProfileTracker activity() {
+		return activity;
 	}
 
 	public FrameStats stats() {

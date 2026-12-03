@@ -59,6 +59,8 @@ public final class HydrogenMixinPlugin implements IMixinConfigPlugin {
 			Map.entry("HopperIdleMixin", Feature.HOPPER_THROTTLE),
 			Map.entry("MobAiThrottleMixin", Feature.AI_THROTTLE),
 			Map.entry("DebugOverlayMixin", Feature.F3_OVERLAY),
+			Map.entry("MiniHudMixin", Feature.MINI_HUD),
+			Map.entry("HudKeyMixin", Feature.MINI_HUD),
 			Map.entry("ClientCommandMixin", Feature.CLIENT_COMMANDS)
 	);
 
@@ -85,15 +87,29 @@ public final class HydrogenMixinPlugin implements IMixinConfigPlugin {
 		plan = CompatRegistry.evaluate(ModProbe.loadedMods());
 
 		if (!autoResolve) {
-			HLog.once("compat-manual", "Hydrogen compat: compat.autoResolve=false; all mixins left enabled by user config");
+			HLog.once("compat-manual", "Hydrogen compat: Mod-Conflict Auto-Guard overridden by config; all mixins left enabled");
 			return;
 		}
 
-		for (CompatEntry entry : plan.entries()) {
-			if (entry.status() != CompatStatus.COMPATIBLE) {
-				HLog.once("compat-mod-" + entry.modId(),
-						"Hydrogen compat: " + entry.displayName() + " detected -> " + entry.resolution());
+		// Emit one concise startup message summarizing every overlapping module turned off and why.
+		var disabled = plan.disabledFeatures();
+
+		if (!disabled.isEmpty()) {
+			StringBuilder sb = new StringBuilder("Hydrogen Mod-Conflict Auto-Guard disabled ");
+			sb.append(disabled.size()).append(" overlapping module(s): ");
+			boolean first = true;
+
+			for (Feature f : disabled) {
+				if (!first) {
+					sb.append("; ");
+				}
+
+				first = false;
+				sb.append(f.label()).append(" [").append(plan.reasonFor(f)).append(']');
 			}
+
+			sb.append(". Unrelated Hydrogen features stay active.");
+			HLog.once("compat-guard-mixin", sb.toString());
 		}
 	}
 
@@ -148,8 +164,11 @@ public final class HydrogenMixinPlugin implements IMixinConfigPlugin {
 				p.load(r);
 			}
 
-			String raw = p.getProperty("compat.autoResolve");
-			return raw == null || !"false".equalsIgnoreCase(raw.trim().split("\\s+#")[0].trim());
+			String rawAuto = p.getProperty("compat.autoResolve");
+			String rawIgnore = p.getProperty("compat.ignoreConflictGuard");
+			boolean autoOn = rawAuto == null || !"false".equalsIgnoreCase(rawAuto.trim().split("\\s+#")[0].trim());
+			boolean ignored = rawIgnore != null && "true".equalsIgnoreCase(rawIgnore.trim().split("\\s+#")[0].trim());
+			return autoOn && !ignored;
 		} catch (Throwable t) {
 			return true;
 		}

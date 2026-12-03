@@ -29,11 +29,11 @@ public final class FastTrig {
 	}
 
 	public static float sin(double radians) {
-		return lookup((int) (radians * RAD_TO_INDEX_D) & 65535);
+		return lookup((int) ((long) (radians * RAD_TO_INDEX_D) & 65535L));
 	}
 
 	public static float cos(double radians) {
-		return lookup((int) (radians * RAD_TO_INDEX_D + 16384.0D) & 65535);
+		return lookup((int) ((long) (radians * RAD_TO_INDEX_D + 16384.0D) & 65535L));
 	}
 
 	private static float lookup(int idx) {

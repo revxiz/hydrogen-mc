@@ -37,6 +37,7 @@ public abstract class MinecraftFrameMixin {
 	@Inject(method = "runTick(Z)V", at = @At("HEAD"))
 	private void hydrogen$frameBegin(boolean renderLevel, CallbackInfo ci) {
 		hydrogen$frameStart = System.nanoTime();
+		HydrogenClient.renderDoneNanos = 0L;
 		HydrogenClient.frameClockMs = System.currentTimeMillis();
 		// If anything threw out of a world render last frame, the real main target is put back here.
 		RenderScaler.ensureRestored((Minecraft) (Object) this);
@@ -47,8 +48,15 @@ public abstract class MinecraftFrameMixin {
 		Hydrogen h = Hydrogen.get();
 
 		if (h != null && hydrogen$frameStart != 0L) {
+			long nowNs = System.nanoTime();
+			long totalNs = nowNs - hydrogen$frameStart;
+			long renderDone = HydrogenClient.renderDoneNanos;
+			long cpuNs = (renderDone > hydrogen$frameStart && renderDone <= nowNs)
+					? (renderDone - hydrogen$frameStart)
+					: totalNs;
 			Minecraft mc = (Minecraft) (Object) this;
-			h.onFrameEnd(System.nanoTime() - hydrogen$frameStart, HydrogenClient.inWorld(mc), ClientBridge.screenOpen(mc));
+			h.onFrameEnd(totalNs, cpuNs, HydrogenClient.lastGpuWorkNanos,
+					HydrogenClient.inWorld(mc), ClientBridge.screenOpen(mc));
 		}
 	}
 

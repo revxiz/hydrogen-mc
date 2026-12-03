@@ -34,6 +34,9 @@ public enum Feature {
 	AI_THROTTLE("Distant passive mob AI thinning"),
 	HOPPER_THROTTLE("Idle hopper item-scan thinning"),
 	F3_OVERLAY("F3 debug status line"),
+	MINI_HUD("Live Mini-HUD overlay"),
+	CPU_THROTTLE("CPU-bound split throttling"),
+	ACTIVITY_PROFILE("Activity-aware performance profiles"),
 	CLIENT_COMMANDS("Client /hydrogen commands");
 
 	private final String label;

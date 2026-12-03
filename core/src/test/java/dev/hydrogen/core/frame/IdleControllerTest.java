@@ -47,4 +47,37 @@ class IdleControllerTest {
 		assertTrue(idle.shouldSuppressMetrics(8_100L));
 		assertFalse(idle.shouldSuppressMetrics(8_500L));
 	}
+
+	@Test
+	void batterySaverTightensUnfocusedCapAndDisabledOrGuardedNeverTouchesMeshing() {
+		HConfig cfg = new HConfig(null);
+		IdleController idle = new IdleController(cfg);
+
+		// Unfocused on battery tightens from 15 FPS to batteryUnfocusedFps (10 FPS).
+		idle.update(false, false, false, true, true, true, 1_000L);
+		assertEquals(IdleController.Mode.UNFOCUSED, idle.mode());
+		assertTrue(idle.onBattery());
+		assertEquals(10, idle.clampLimit(144));
+		assertTrue(idle.shouldPauseBackgroundWork());
+
+		// Focus immediately restores exact previous cap (144 -> 144).
+		idle.update(true, false, false, true, true, true, 2_000L);
+		assertEquals(IdleController.Mode.ACTIVE, idle.mode());
+		assertEquals(144, idle.clampLimit(144));
+		assertFalse(idle.shouldPauseBackgroundWork());
+
+		// When Conflict Guard disables idle throttling (e.g. Dynamic FPS installed), never cap or pause meshing.
+		idle.update(false, true, true, true, true, false, 6_000L);
+		assertEquals(IdleController.Mode.ACTIVE, idle.mode());
+		assertTrue(idle.guardDisabled());
+		assertEquals(144, idle.clampLimit(144));
+		assertFalse(idle.pauseMeshing());
+
+		// When user disables idle.enabled=false, never interfere with chunk loading on pause/unfocus.
+		cfg.set("idle.enabled", "false");
+		idle.update(false, true, true, true, false, true, 12_000L);
+		assertEquals(IdleController.Mode.ACTIVE, idle.mode());
+		assertEquals(144, idle.clampLimit(144));
+		assertFalse(idle.pauseMeshing());
+	}
 }

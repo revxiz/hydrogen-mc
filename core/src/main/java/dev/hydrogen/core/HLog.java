@@ -23,7 +23,11 @@ public final class HLog {
 
 	public static void warnOnce(String key, String message, Throwable t) {
 		if (SEEN.add(key)) {
-			LOG.warn("{} ({}: {})", message, t.getClass().getSimpleName(), String.valueOf(t.getMessage()));
+			if (t == null) {
+				LOG.warn("{}", message);
+			} else {
+				LOG.warn("{} ({}: {})", message, t.getClass().getSimpleName(), String.valueOf(t.getMessage()));
+			}
 		}
 	}
 }

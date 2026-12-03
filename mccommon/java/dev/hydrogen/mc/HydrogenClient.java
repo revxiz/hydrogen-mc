@@ -4,14 +4,20 @@ import dev.hydrogen.core.HLog;
 import dev.hydrogen.core.Hydrogen;
 import dev.hydrogen.core.compat.Feature;
 import dev.hydrogen.core.cpu.ThreadRole;
+import dev.hydrogen.core.diag.BugReportBuilder;
 import dev.hydrogen.core.gpu.EvictionController;
 import dev.hydrogen.core.gpu.VramSnapshot;
 import dev.hydrogen.core.hw.DisplayInfo;
 import dev.hydrogen.core.hw.GpuInfo;
 import dev.hydrogen.mc.gl.DisplayProbe;
 import dev.hydrogen.mc.gl.VramProbe;
+import dev.hydrogen.mc.loader.LoaderBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.Vec3;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * Per-tick client driver, called from the end of {@code Minecraft.tick()} by a
@@ -24,6 +30,10 @@ public final class HydrogenClient {
 
 	/** Coarse clock for texture use stamps, written once per frame. */
 	public static volatile long frameClockMs;
+	/** Nanosecond timestamp when GameRenderer.render finished (before swap/present wait). */
+	public static volatile long renderDoneNanos;
+	/** Latest non-blocking OpenGL timer query duration in nanos (-1 when unavailable). */
+	public static volatile long lastGpuWorkNanos = -1L;
 
 	private final VramProbe vramProbe = new VramProbe();
 	private final double[] camera = new double[5];
@@ -35,8 +45,13 @@ public final class HydrogenClient {
 	private boolean wasInWorld;
 	private Object lastLevel;
 	private int ticks;
+	private volatile boolean pendingConfigScreen;
 
 	private HydrogenClient() {
+	}
+
+	public static void requestConfigScreen() {
+		INSTANCE.pendingConfigScreen = true;
 	}
 
 	public static void onEndTick(Minecraft mc) {
@@ -48,6 +63,11 @@ public final class HydrogenClient {
 	}
 
 	private void tick(Minecraft mc) {
+		if (pendingConfigScreen) {
+			pendingConfigScreen = false;
+			ClientBridge.openConfigScreen(mc, null);
+		}
+
 		Hydrogen h = Hydrogen.get();
 
 		if (h == null || failed || !h.enabled()) {
@@ -68,10 +88,16 @@ public final class HydrogenClient {
 
 			if (inWorld) {
 				feedCamera(mc, h);
-				runGc(mc, h);
-				runVram(mc, h);
-				DeferredSections.replay(mc, h.lastFrameMs(), h.budget().targetFrameMs());
-			} else {
+				feedActivity(mc, h);
+
+				if (!h.idle().shouldPauseBackgroundWork()) {
+					runGc(mc, h);
+					runVram(mc, h);
+				}
+
+				DeferredSections.replay(mc, h.lastFrameMs(), h.budget().targetFrameMs(),
+						h.cpuThrottle().chunkBudgetScale());
+			} else if (!h.idle().shouldPauseBackgroundWork()) {
 				runGc(mc, h);
 			}
 		} catch (Throwable t) {
@@ -86,12 +112,100 @@ public final class HydrogenClient {
 		boolean minimized = ClientBridge.isWindowMinimized(mc);
 		boolean paused = mc.isPaused();
 		long now = System.currentTimeMillis();
+		boolean onBattery = h.onBattery(now);
+		boolean guardAllowed = h.compat().allowed(Feature.IDLE_THROTTLE);
 
-		boolean meshResumed = h.idle().update(focused, minimized, paused, inWorld, now);
+		boolean meshResumed = h.idle().update(focused, minimized, paused, inWorld, onBattery, guardAllowed, now);
 
 		if (meshResumed && h.compat().allowed(Feature.IDLE_MESH_PAUSE)) {
 			ClientBridge.resumeChunkMeshing(mc);
 		}
+	}
+
+	private void feedActivity(Minecraft mc, Hydrogen h) {
+		if (mc.player == null || mc.level == null) {
+			return;
+		}
+
+		Vec3 motion = mc.player.getDeltaMovement();
+		double speed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
+		boolean gliding = mc.player.isFallFlying();
+		boolean inVehicle = mc.player.isPassenger();
+		boolean combat = mc.player.hurtTime > 0 || mc.options.keyAttack.isDown();
+		int nearbyEntities = mc.level.getEntityCount();
+		h.activity().update(speed, gliding, inVehicle, combat, nearbyEntities, System.currentTimeMillis());
+	}
+
+	/** Toggles the live Mini-HUD overlay (shared by /hydrogen hud and optional keybind). */
+	public static void toggleMiniHud(Minecraft mc, boolean persist) {
+		Hydrogen h = Hydrogen.get();
+
+		if (h == null) {
+			return;
+		}
+
+		boolean next = !h.config().bool("hud.overlay.enabled");
+
+		if (persist) {
+			h.config().set("hud.overlay.enabled", String.valueOf(next));
+			h.config().save();
+		} else {
+			h.config().override("hud.overlay.enabled", String.valueOf(next));
+		}
+
+		h.budget().refresh();
+		ClientBridge.sendChat(mc, "[Hydrogen] Mini-HUD " + (next ? "ON (" + h.tuning().miniHudPosition().configValue() + ")" : "OFF") + ".");
+	}
+
+	/**
+	 * Builds an anonymized Markdown bug report, copies it to the system clipboard,
+	 * and writes a local fallback copy to {@code config/hydrogen-report.md}.
+	 */
+	public static String exportBugReport(Minecraft mc) {
+		Hydrogen h = Hydrogen.get();
+
+		if (h == null) {
+			return "Hydrogen core is inactive.";
+		}
+
+		BugReportBuilder.Context ctx = BugReportBuilder.Context.live(
+				LoaderBridge.modVersion(),
+				ClientBridge.minecraftVersion(),
+				LoaderBridge.name(),
+				LoaderBridge.loaderVersion(),
+				ClientBridge.sessionUsername(mc),
+				ClientBridge.sessionUuid(mc));
+		String markdown = h.buildBugReport(ctx);
+
+		boolean copied = ClientBridge.setClipboard(mc, markdown);
+		boolean written = false;
+
+		try {
+			Path out = LoaderBridge.configDir().resolve("hydrogen-report.md");
+
+			if (out.getParent() != null) {
+				Files.createDirectories(out.getParent());
+			}
+
+			Files.writeString(out, markdown, StandardCharsets.UTF_8);
+			written = true;
+		} catch (Throwable t) {
+			HLog.warnOnce("report-write", "Hydrogen: could not write fallback bug report file", t);
+		}
+
+		if (copied && written) {
+			return "Anonymized bug report copied to clipboard and saved to config/hydrogen-report.md.";
+		}
+
+		if (copied) {
+			return "Anonymized bug report copied to clipboard.";
+		}
+
+		if (written) {
+			return "Clipboard unavailable; anonymized bug report saved to config/hydrogen-report.md.";
+		}
+
+		return "Failed to copy or write bug report.";
 	}
 
 	private void initGraphics(Minecraft mc, Hydrogen h) {
